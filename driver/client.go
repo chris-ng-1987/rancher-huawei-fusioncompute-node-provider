@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -76,6 +78,56 @@ type VM struct {
 type VMNIC struct {
 	SequenceNum int    `json:"sequenceNum"`
 	IP          string `json:"ip"`
+}
+
+// DRS anti-affinity rule constants from the FusionCompute REST API.
+// ruleType 2 is the "mutually exclusive" (anti-affinity) rule type and
+// operationType 2 adds a rule to the cluster's drsSetting.
+const (
+	drsRuleTypeAntiAffinity = 2
+	drsOperationAddRule     = 2
+
+	// ruleGroupPageSize bounds each GET .../rulegroups request. The driver
+	// walks all pages until it has seen `total` rules.
+	ruleGroupPageSize = 50
+	// maxRuleGroupPages guards against an API that reports an unusable
+	// `total` or ignores `offset` (50 pages = 2500 rules).
+	maxRuleGroupPages = 50
+)
+
+// Cluster is the subset of FusionCompute's cluster object needed to build
+// the anti-affinity rule name.
+type Cluster struct {
+	URI  string `json:"uri"`
+	URN  string `json:"urn"`
+	Name string `json:"name"`
+}
+
+// RuleGroup is one entry from the cluster's rule-group list. ruleIndex is
+// the identifier assigned to a VM in vmConfig.properties.ruleIndex.
+type RuleGroup struct {
+	RuleIndex  int    `json:"ruleIndex"`
+	RuleName   string `json:"ruleName"`
+	RuleType   int    `json:"ruleType"`
+	CreateTime string `json:"createTime"`
+	UpdateTime string `json:"updateTime"`
+}
+
+// drsRule is the rule shape accepted by the cluster PUT. Empty values and
+// an empty (non-null) vms list mirror the request FusionCompute's own UI
+// sends when it creates an anti-affinity rule.
+type drsRule struct {
+	OperationType int      `json:"operationType"`
+	RuleName      string   `json:"ruleName"`
+	RuleIndex     string   `json:"ruleIndex"`
+	RuleType      int      `json:"ruleType"`
+	VMs           []string `json:"vms"`
+}
+
+type drsSettingRequest struct {
+	DRSSetting struct {
+		DRSRules []drsRule `json:"drsRules"`
+	} `json:"drsSetting"`
 }
 
 // GuestIP returns the first usable guest IPv4 address FusionCompute reports
@@ -215,6 +267,7 @@ type CloneSpec struct {
 			BootOptions    interface{} `json:"bootOptions"`
 			IsEnableHA     interface{} `json:"isEnableHa"`
 			VMFaultProcess interface{} `json:"vmFaultProcess"`
+			RuleIndex      int         `json:"ruleIndex,omitempty"` // DRS anti-affinity rule to join, when enabled
 		} `json:"properties"`
 	} `json:"vmConfig"`
 	AutoBoot        bool `json:"autoBoot"`
@@ -514,6 +567,174 @@ func (c *fcClient) absURL(path string) string {
 		return path
 	}
 	return "https://" + c.hostPort() + path
+}
+
+// siteIDFromURI returns the <id> of a canonical "/service/sites/<id>" URI.
+func siteIDFromURI(siteURI string) string {
+	s := strings.TrimRight(strings.TrimSpace(siteURI), "/")
+	s = strings.TrimPrefix(s, "/service/sites/")
+	if s == "" || strings.Contains(s, "/") || strings.ContainsAny(s, "?#") {
+		return ""
+	}
+	return s
+}
+
+// clusterIDFromLocation extracts the FusionCompute cluster id from the
+// location forms this driver accepts: a cluster URN
+// ("urn:sites:1:clusters:17301"), an API path
+// ("/service/sites/1/clusters/17301"), or a bare id ("17301").
+func clusterIDFromLocation(location string) (string, error) {
+	s := strings.TrimSpace(location)
+	if s == "" {
+		return "", errors.New("fusioncompute: location is empty")
+	}
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	s = strings.TrimRight(s, "/")
+
+	if i := strings.LastIndex(s, "/clusters/"); i >= 0 {
+		if id := strings.TrimSpace(s[i+len("/clusters/"):]); id != "" && !strings.Contains(id, "/") {
+			return id, nil
+		}
+		return "", fmt.Errorf("fusioncompute: cannot parse cluster id from location %q", location)
+	}
+
+	parts := strings.Split(s, ":")
+	for i, part := range parts {
+		if part == "clusters" {
+			if i+1 >= len(parts) || parts[i+1] == "" {
+				break
+			}
+			return parts[i+1], nil
+		}
+	}
+
+	if !strings.ContainsAny(s, "/:") {
+		return s, nil
+	}
+	return "", fmt.Errorf("fusioncompute: cannot parse cluster id from location %q", location)
+}
+
+// findRuleIndex returns the lowest rule index whose name matches exactly.
+// Choosing the lowest keeps the selection stable if duplicate same-name
+// rules already exist in the cluster.
+func findRuleIndex(groups []RuleGroup, ruleName string) (int, bool) {
+	index, found := 0, false
+	for _, group := range groups {
+		if group.RuleName != ruleName {
+			continue
+		}
+		if !found || group.RuleIndex < index {
+			index, found = group.RuleIndex, true
+		}
+	}
+	return index, found
+}
+
+// GetCluster reads a cluster by its API path. The name is used in the
+// anti-affinity rule name.
+func (c *fcClient) GetCluster(clusterURI string) (*Cluster, error) {
+	if err := c.ensureSite(); err != nil {
+		return nil, err
+	}
+	var cluster Cluster
+	if err := c.doJSON(http.MethodGet, clusterURI, nil, &cluster); err != nil {
+		return nil, err
+	}
+	return &cluster, nil
+}
+
+// ListRuleGroups returns every DRS rule of the requested type in a cluster,
+// walking the paginated rule-group list so a rule is never duplicated just
+// because it was on a later page.
+func (c *fcClient) ListRuleGroups(clusterURI string, ruleType int) ([]RuleGroup, error) {
+	if err := c.ensureSite(); err != nil {
+		return nil, err
+	}
+	siteID := siteIDFromURI(c.siteURI)
+	clusterID, err := clusterIDFromLocation(clusterURI)
+	if err != nil {
+		return nil, err
+	}
+	if siteID == "" {
+		return nil, fmt.Errorf("fusioncompute: cannot derive site id from %q", c.siteURI)
+	}
+
+	clusterURI = strings.TrimRight(clusterURI, "/")
+	var all []RuleGroup
+	for pageNum := 0; ; pageNum++ {
+		if pageNum >= maxRuleGroupPages {
+			return nil, fmt.Errorf("fusioncompute: rule list for %s exceeded %d pages", clusterURI, maxRuleGroupPages)
+		}
+		offset := len(all)
+		q := url.Values{}
+		q.Set("siteID", siteID)
+		q.Set("limit", strconv.Itoa(ruleGroupPageSize))
+		q.Set("offset", strconv.Itoa(offset))
+		q.Set("clusterID", clusterID)
+		q.Set("ruleType", strconv.Itoa(ruleType))
+
+		var page struct {
+			Total  int         `json:"total"`
+			Groups []RuleGroup `json:"groups"`
+		}
+		if err := c.doJSON(http.MethodGet, clusterURI+"/rulegroups?"+q.Encode(), nil, &page); err != nil {
+			return nil, err
+		}
+		all = append(all, page.Groups...)
+		if len(page.Groups) == 0 || len(all) >= page.Total {
+			break
+		}
+	}
+	return all, nil
+}
+
+// CreateDRSRule creates an anti-affinity rule on the cluster. The request
+// body matches the FusionCompute UI (operationType 2, ruleType 2, empty
+// ruleIndex and vms list). If FusionCompute returns an async task, wait for
+// it before the caller lists the rules again to discover the new index.
+func (c *fcClient) CreateDRSRule(clusterURI, ruleName string) error {
+	if err := c.ensureSite(); err != nil {
+		return err
+	}
+	siteID := siteIDFromURI(c.siteURI)
+	clusterID, err := clusterIDFromLocation(clusterURI)
+	if err != nil {
+		return err
+	}
+	if siteID == "" {
+		return fmt.Errorf("fusioncompute: cannot derive site id from %q", c.siteURI)
+	}
+
+	req := drsSettingRequest{}
+	req.DRSSetting.DRSRules = []drsRule{{
+		OperationType: drsOperationAddRule,
+		RuleName:      ruleName,
+		RuleIndex:     "",
+		RuleType:      drsRuleTypeAntiAffinity,
+		VMs:           []string{},
+	}}
+
+	q := url.Values{}
+	q.Set("siteID", siteID)
+	q.Set("clusterID", clusterID)
+
+	var task Task
+	if err := c.doJSON(http.MethodPut, strings.TrimRight(clusterURI, "/")+"?"+q.Encode(), req, &task); err != nil {
+		return err
+	}
+	if task.TaskURI == "" {
+		return nil
+	}
+	finished, err := c.WaitTask(task.TaskURI, 30, 5*time.Second)
+	if err != nil {
+		return err
+	}
+	if finished.Status != "" && finished.Status != "success" {
+		return fmt.Errorf("fusioncompute: create DRS rule %q failed: status=%s progress=%d", ruleName, finished.Status, finished.Progress)
+	}
+	return nil
 }
 
 // CloneVM clones the template (or source VM) identified by `templateID`
