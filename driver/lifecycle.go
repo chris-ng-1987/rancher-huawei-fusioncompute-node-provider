@@ -193,6 +193,18 @@ func (d *Driver) Create() (err error) {
 
 	spec := d.buildCloneSpec()
 
+	// Anti-affinity is applied at clone time through
+	// vmConfig.properties.ruleIndex. Resolve (or create) the pool's rule
+	// before the clone so every VM in the pool joins the same rule.
+	if d.EnableAffinity {
+		ruleIndex, ruleName, err := d.ensureAffinityRule(c)
+		if err != nil {
+			return err
+		}
+		spec.VMConfig.Properties.RuleIndex = ruleIndex
+		log.Infof("FusionCompute: VM %q will join anti-affinity rule %q (index %d)", d.VMName, ruleName, ruleIndex)
+	}
+
 	log.Debugf("FusionCompute: POST clone request")
 	task, err := c.CloneVM(d.TemplateID, spec)
 	if err != nil {
@@ -415,6 +427,90 @@ func (d *Driver) waitForSSH(timeout, interval time.Duration) error {
 		return fmt.Errorf("fusioncompute: key-based SSH to %s as %q failed: %w (the template must already trust %s)", addr, d.GetSSHUsername(), last, d.publicSSHKeyPath())
 	}
 	return fmt.Errorf("fusioncompute: SSH %s not reachable: %w", addr, last)
+}
+
+// affinityRuleName builds the stable, per-pool rule name requested by
+// operators: <clusterid>-<clustername>-<node-pool-name>.
+func affinityRuleName(clusterID, clusterName, poolName string) string {
+	return clusterID + "-" + clusterName + "-" + poolName
+}
+
+// ensureAffinityRule returns the ruleIndex of the pool's DRS anti-affinity
+// rule, creating the rule only when the cluster's full rule list does not
+// already contain it. The list is paginated (ListRuleGroups) so an existing
+// rule is found even when it is not on the first page.
+func (d *Driver) ensureAffinityRule(c *fcClient) (int, string, error) {
+	clusterID, err := clusterIDFromLocation(d.Location)
+	if err != nil {
+		return 0, "", err
+	}
+	poolName := strings.TrimSpace(d.NodePoolName)
+	if poolName == "" {
+		return 0, "", fmt.Errorf("fusioncompute: affinity policy requires a node pool name")
+	}
+
+	clusterURI := strings.TrimRight(d.DCSSiteURI, "/") + "/clusters/" + clusterID
+	cluster, err := c.GetCluster(clusterURI)
+	if err != nil {
+		return 0, "", fmt.Errorf("fusioncompute: resolve cluster %s for affinity policy: %w", clusterURI, err)
+	}
+	clusterName := strings.TrimSpace(cluster.Name)
+	if clusterName == "" {
+		clusterName = clusterID
+		log.Warnf("FusionCompute: cluster %s returned no name; using its id in the affinity rule name", clusterURI)
+	}
+	ruleName := affinityRuleName(clusterID, clusterName, poolName)
+
+	groups, err := c.ListRuleGroups(clusterURI, drsRuleTypeAntiAffinity)
+	if err != nil {
+		return 0, "", fmt.Errorf("fusioncompute: list DRS rules for cluster %s: %w", clusterURI, err)
+	}
+	if index, ok := findRuleIndex(groups, ruleName); ok {
+		if index <= 0 {
+			return 0, ruleName, fmt.Errorf("fusioncompute: anti-affinity rule %q has invalid ruleIndex %d", ruleName, index)
+		}
+		log.Infof("FusionCompute: reusing anti-affinity rule %q (index %d)", ruleName, index)
+		return index, ruleName, nil
+	}
+
+	log.Infof("FusionCompute: creating anti-affinity rule %q", ruleName)
+	if err := c.CreateDRSRule(clusterURI, ruleName); err != nil {
+		// Another pool machine may have created the rule between our list
+		// and our create. Treat an existing same-name rule as success.
+		if groups, listErr := c.ListRuleGroups(clusterURI, drsRuleTypeAntiAffinity); listErr == nil {
+			if index, ok := findRuleIndex(groups, ruleName); ok {
+				if index <= 0 {
+					return 0, ruleName, fmt.Errorf("fusioncompute: anti-affinity rule %q has invalid ruleIndex %d", ruleName, index)
+				}
+				log.Infof("FusionCompute: reusing anti-affinity rule %q created concurrently (index %d)", ruleName, index)
+				return index, ruleName, nil
+			}
+		}
+		return 0, "", fmt.Errorf("fusioncompute: create DRS rule %q: %w", ruleName, err)
+	}
+
+	// The create response does not reliably include the new ruleIndex, so
+	// re-read the rule list (allowing for a short propagation delay).
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		groups, err := c.ListRuleGroups(clusterURI, drsRuleTypeAntiAffinity)
+		if err == nil {
+			if index, ok := findRuleIndex(groups, ruleName); ok {
+				if index <= 0 {
+					return 0, ruleName, fmt.Errorf("fusioncompute: anti-affinity rule %q has invalid ruleIndex %d", ruleName, index)
+				}
+				log.Infof("FusionCompute: anti-affinity rule %q has index %d", ruleName, index)
+				return index, ruleName, nil
+			}
+		} else {
+			lastErr = err
+		}
+		time.Sleep(2 * time.Second)
+	}
+	if lastErr != nil {
+		return 0, "", fmt.Errorf("fusioncompute: read back DRS rule %q: %w", ruleName, lastErr)
+	}
+	return 0, "", fmt.Errorf("fusioncompute: DRS rule %q was created but did not appear in the rule list", ruleName)
 }
 
 // buildCloneSpec translates our driver fields into the JSON body the

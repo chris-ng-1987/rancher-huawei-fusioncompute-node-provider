@@ -50,6 +50,16 @@ type Driver struct {
 	VMDescription string // optional description (audit fields)
 	Location      string // FusionCompute location URN
 
+	// --- Optional anti-affinity policy ---
+	//
+	// When EnableAffinity is true the driver ensures the FusionCompute
+	// cluster has one DRS anti-affinity rule for this node pool and joins
+	// every cloned VM to it, keeping the pool's VMs mutually exclusive.
+	// NodePoolName is the pool segment of the rule name and is populated by
+	// the Rancher UI; standalone docker-machine users must pass it.
+	EnableAffinity bool   `json:",omitempty"`
+	NodePoolName   string `json:",omitempty"`
+
 	// Guest password reset is exposed via --fusioncompute-set-vm-password.
 	// FusionCompute only honours vmCustomization.password when
 	// isUpdateVmPassword=true is also set; with the flag off (the default,
@@ -234,8 +244,18 @@ func (d *Driver) GetCreateFlags() []mcnflag.Flag {
 		},
 		mcnflag.StringFlag{
 			Name:   "fusioncompute-location",
-			Usage:  "FusionCompute location URN (optional)",
+			Usage:  "FusionCompute location URN (optional; required when --fusioncompute-enable-affinity=true)",
 			EnvVar: "FUSIONCOMPUTE_LOCATION",
+		},
+		mcnflag.BoolFlag{
+			Name:   "fusioncompute-enable-affinity",
+			Usage:  "Keep the VMs of one node pool mutually exclusive by creating/reusing a FusionCompute DRS anti-affinity rule and assigning each clone to it (requires --fusioncompute-location and --fusioncompute-node-pool-name)",
+			EnvVar: "FUSIONCOMPUTE_ENABLE_AFFINITY",
+		},
+		mcnflag.StringFlag{
+			Name:   "fusioncompute-node-pool-name",
+			Usage:  "Node/machine-pool name used in the anti-affinity rule name (<clusterid>-<clustername>-<node-pool-name>); the Rancher UI sets it automatically",
+			EnvVar: "FUSIONCOMPUTE_NODE_POOL_NAME",
 		},
 		mcnflag.StringFlag{
 			Name:   "fusioncompute-vm-description",
@@ -316,6 +336,8 @@ func (d *Driver) SetConfigFromFlags(opts drivers.DriverOptions) error {
 	d.PortGroupURN = opts.String("fusioncompute-port-group-urn")
 	d.DatastoreURN = opts.String("fusioncompute-datastore-urn")
 	d.Location = opts.String("fusioncompute-location")
+	d.EnableAffinity = opts.Bool("fusioncompute-enable-affinity")
+	d.NodePoolName = strings.TrimSpace(opts.String("fusioncompute-node-pool-name"))
 	if description := opts.String("fusioncompute-vm-description"); description != "" {
 		d.VMDescription = description
 	}
@@ -424,6 +446,17 @@ func (d *Driver) validate() error {
 	siteID := strings.TrimPrefix(d.DCSSiteURI, "/service/sites/")
 	if !strings.HasPrefix(d.DCSSiteURI, "/service/sites/") || siteID == "" || strings.Contains(siteID, "/") {
 		return fmt.Errorf("fusioncompute driver: site URI (dcsSiteUri / --fusioncompute-dcs-site-uri) must look like /service/sites/<id>")
+	}
+
+	// The anti-affinity rule is scoped to a FusionCompute cluster and named
+	// after the node pool, so both inputs must be present when it is enabled.
+	if d.EnableAffinity {
+		if strings.TrimSpace(d.Location) == "" {
+			return fmt.Errorf("fusioncompute driver: --fusioncompute-enable-affinity requires --fusioncompute-location (the FusionCompute cluster URN)")
+		}
+		if d.NodePoolName == "" {
+			return fmt.Errorf("fusioncompute driver: --fusioncompute-enable-affinity requires --fusioncompute-node-pool-name (the Rancher UI sets this automatically)")
+		}
 	}
 
 	// SSH auth modes are mutually exclusive. A supplied private key is used

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -1306,5 +1308,325 @@ func TestAlignResetSSHUser(t *testing.T) {
 	empty.alignResetSSHUser()
 	if empty.GetSSHUsername() != "root" {
 		t.Fatalf("reset on, empty user: ssh user = %q, want root", empty.GetSSHUsername())
+	}
+}
+
+// TestClusterIDFromLocation covers the location forms accepted by the
+// driver and the anti-affinity rule naming.
+func TestClusterIDFromLocation(t *testing.T) {
+	cases := map[string]string{
+		"urn:sites:1:clusters:17301":         "17301",
+		"/service/sites/1/clusters/17301":    "17301",
+		"/service/sites/1/clusters/17301/":   "17301",
+		"17301":                              "17301",
+		"  urn:sites:1:clusters:17301?x=1  ": "17301",
+	}
+	for input, want := range cases {
+		got, err := clusterIDFromLocation(input)
+		if err != nil {
+			t.Errorf("clusterIDFromLocation(%q): %v", input, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("clusterIDFromLocation(%q) = %q, want %q", input, got, want)
+		}
+	}
+
+	for _, input := range []string{"", "urn:sites:1:clusters:", "/service/sites/1/vms/i-1", "urn:sites:1"} {
+		if _, err := clusterIDFromLocation(input); err == nil {
+			t.Errorf("clusterIDFromLocation(%q) should fail", input)
+		}
+	}
+}
+
+// TestFindRuleIndex verifies the rule list is matched by exact name and the
+// lowest index is preferred when duplicate names already exist.
+func TestFindRuleIndex(t *testing.T) {
+	groups := []RuleGroup{
+		{RuleName: "17301-cluster-a-pool1", RuleIndex: 19255},
+		{RuleName: "other", RuleIndex: 1},
+		{RuleName: "17301-cluster-a-pool1", RuleIndex: 19253},
+	}
+
+	index, ok := findRuleIndex(groups, "17301-cluster-a-pool1")
+	if !ok || index != 19253 {
+		t.Fatalf("findRuleIndex = %d,%v; want 19253,true", index, ok)
+	}
+	if _, ok := findRuleIndex(groups, "17301-cluster-a-pool2"); ok {
+		t.Fatal("findRuleIndex matched a different rule name")
+	}
+}
+
+// TestAffinityRuleName pins the required per-pool naming format.
+func TestAffinityRuleName(t *testing.T) {
+	if got := affinityRuleName("17301", "cluster-a", "pool1"); got != "17301-cluster-a-pool1" {
+		t.Fatalf("affinityRuleName = %q", got)
+	}
+}
+
+// TestValidateAffinity verifies an enabled anti-affinity policy requires the
+// cluster location and the node-pool name used to build the rule name.
+func TestValidateAffinity(t *testing.T) {
+	base := func() *Driver {
+		return &Driver{
+			DCSHostname:    "dcs.example.com",
+			DCSUsername:    "admin",
+			DCSPassword:    "secret",
+			DCSSiteURI:     "/service/sites/1",
+			TemplateID:     "tpl",
+			PortGroupURN:   "urn:pg",
+			DatastoreURN:   "urn:ds",
+			EnableAffinity: true,
+		}
+	}
+
+	if err := base().validate(); err == nil {
+		t.Fatal("affinity without a location should be rejected")
+	}
+
+	d := base()
+	d.Location = "urn:sites:1:clusters:17301"
+	if err := d.validate(); err == nil {
+		t.Fatal("affinity without a node pool name should be rejected")
+	}
+
+	d.NodePoolName = "pool1"
+	if err := d.validate(); err != nil {
+		t.Fatalf("affinity with location and pool name should validate: %v", err)
+	}
+}
+
+// TestSetConfigFromFlagsAffinity verifies the new flags are read from the
+// options Rancher/docker-machine pass in.
+func TestSetConfigFromFlagsAffinity(t *testing.T) {
+	d := NewDriver("n", "/tmp")
+	opts := fakeDriverOptions{
+		"fusioncompute-dcs-hostname":    "dcs.example.com",
+		"fusioncompute-dcs-username":    "admin",
+		"fusioncompute-dcs-password":    "secret",
+		"fusioncompute-dcs-site-uri":    "/service/sites/1",
+		"fusioncompute-template-id":     "tpl",
+		"fusioncompute-port-group-urn":  "urn:pg",
+		"fusioncompute-datastore-urn":   "urn:ds",
+		"fusioncompute-location":        "urn:sites:1:clusters:17301",
+		"fusioncompute-enable-affinity": true,
+		"fusioncompute-node-pool-name":  "pool1",
+	}
+
+	if err := d.SetConfigFromFlags(opts); err != nil {
+		t.Fatalf("SetConfigFromFlags: %v", err)
+	}
+	if !d.EnableAffinity || d.NodePoolName != "pool1" {
+		t.Fatalf("EnableAffinity=%v NodePoolName=%q", d.EnableAffinity, d.NodePoolName)
+	}
+}
+
+// TestBuildCloneSpecRuleIndex verifies ruleIndex is only sent when set and is
+// emitted as a number, as returned by the rule-group list.
+func TestBuildCloneSpecRuleIndex(t *testing.T) {
+	d := &Driver{
+		VMName:   "affinity-vm",
+		CPUCount: 2, MemoryMB: 4096, DiskGB: 100,
+		PortGroupURN: "urn:pg", DatastoreURN: "urn:ds",
+		EnableAffinity: true,
+	}
+
+	spec := d.buildCloneSpec()
+	buf, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(buf), `"ruleIndex"`) {
+		t.Fatalf("ruleIndex must be omitted when unset; payload: %s", buf)
+	}
+
+	spec.VMConfig.Properties.RuleIndex = 19253
+	buf, err = json.Marshal(spec)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(buf), `"ruleIndex":19253`) {
+		t.Fatalf("expected numeric ruleIndex in payload, got: %s", buf)
+	}
+}
+
+// fcAffinityFixture serves the session, cluster, rule-list and rule-create
+// calls used by the anti-affinity flow over self-signed TLS, like a factory
+// VRM. It caps each rule-group page so pagination is exercised.
+type fcAffinityFixture struct {
+	server   *httptest.Server
+	pageSize int
+	newIndex int
+
+	mu         sync.Mutex
+	ruleGroups []RuleGroup
+	putCount   int
+	putBody    []byte
+}
+
+func newFCAffinityFixture(t *testing.T, pageSize, newIndex int, groups []RuleGroup) *fcAffinityFixture {
+	t.Helper()
+	f := &fcAffinityFixture{
+		pageSize:   pageSize,
+		newIndex:   newIndex,
+		ruleGroups: append([]RuleGroup(nil), groups...),
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/service/session", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Auth-Token", "test-token")
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc(testSiteURI+"/clusters/17301", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"uri":"`+testSiteURI+`/clusters/17301","urn":"urn:sites:1:clusters:17301","name":"cluster-a"}`)
+			return
+		}
+
+		body, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.putCount++
+		f.putBody = body
+		f.ruleGroups = append(f.ruleGroups, RuleGroup{
+			RuleName:  "17301-cluster-a-pool1",
+			RuleIndex: f.newIndex,
+			RuleType:  drsRuleTypeAntiAffinity,
+		})
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc(testSiteURI+"/clusters/17301/rulegroups", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+			return
+		}
+		if got := r.URL.Query().Get("clusterID"); got != "17301" {
+			http.Error(w, "missing clusterID", http.StatusBadRequest)
+			return
+		}
+		if got := r.URL.Query().Get("ruleType"); got != strconv.Itoa(drsRuleTypeAntiAffinity) {
+			http.Error(w, "missing ruleType", http.StatusBadRequest)
+			return
+		}
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+
+		f.mu.Lock()
+		total := len(f.ruleGroups)
+		var page []RuleGroup
+		if offset < total {
+			end := offset + f.pageSize
+			if end > total {
+				end = total
+			}
+			page = append([]RuleGroup(nil), f.ruleGroups[offset:end]...)
+		}
+		data, _ := json.Marshal(struct {
+			Total  int         `json:"total"`
+			Groups []RuleGroup `json:"groups"`
+		}{Total: total, Groups: page})
+		f.mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(data)
+	})
+	f.server = httptest.NewTLSServer(mux)
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func (f *fcAffinityFixture) driver(t *testing.T) *Driver {
+	t.Helper()
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(f.server.URL, "https://"))
+	if err != nil {
+		t.Fatalf("split fixture URL %q: %v", f.server.URL, err)
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatalf("parse fixture port %q: %v", port, err)
+	}
+	d := NewDriver("machine-1", t.TempDir())
+	d.DCSHostname = host
+	d.DCSPort = n
+	d.DCSUsername = "admin"
+	d.DCSPassword = "secret"
+	d.DCSSiteURI = testSiteURI
+	d.Location = "urn:sites:1:clusters:17301"
+	d.EnableAffinity = true
+	d.NodePoolName = "pool1"
+	d.SkipTLSVerify = true
+	return d
+}
+
+// TestEnsureAffinityRuleReusesExistingRule verifies the driver walks every
+// page of the rule-group list and reuses an existing rule without creating a
+// duplicate.
+func TestEnsureAffinityRuleReusesExistingRule(t *testing.T) {
+	f := newFCAffinityFixture(t, 2, 19255, []RuleGroup{
+		{RuleName: "other-1", RuleIndex: 1},
+		{RuleName: "other-2", RuleIndex: 2},
+		{RuleName: "17301-cluster-a-pool1", RuleIndex: 19253},
+	})
+	d := f.driver(t)
+	c, err := d.newClient()
+	if err != nil {
+		t.Fatalf("newClient: %v", err)
+	}
+
+	index, name, err := d.ensureAffinityRule(c)
+	if err != nil {
+		t.Fatalf("ensureAffinityRule: %v", err)
+	}
+	if name != "17301-cluster-a-pool1" || index != 19253 {
+		t.Fatalf("rule = %q/%d, want 17301-cluster-a-pool1/19253", name, index)
+	}
+	if f.putCount != 0 {
+		t.Fatalf("existing rule must not be created again (PUT count=%d)", f.putCount)
+	}
+}
+
+// TestEnsureAffinityRuleCreatesRule verifies a missing rule is created with
+// the FusionCompute request shape and its new index is read back.
+func TestEnsureAffinityRuleCreatesRule(t *testing.T) {
+	f := newFCAffinityFixture(t, 2, 19255, nil)
+	d := f.driver(t)
+	c, err := d.newClient()
+	if err != nil {
+		t.Fatalf("newClient: %v", err)
+	}
+
+	index, name, err := d.ensureAffinityRule(c)
+	if err != nil {
+		t.Fatalf("ensureAffinityRule: %v", err)
+	}
+	if name != "17301-cluster-a-pool1" || index != 19255 {
+		t.Fatalf("rule = %q/%d, want 17301-cluster-a-pool1/19255", name, index)
+	}
+	if f.putCount != 1 {
+		t.Fatalf("PUT count = %d, want 1", f.putCount)
+	}
+
+	var body struct {
+		DRSSetting struct {
+			DRSRules []struct {
+				OperationType int      `json:"operationType"`
+				RuleName      string   `json:"ruleName"`
+				RuleIndex     string   `json:"ruleIndex"`
+				RuleType      int      `json:"ruleType"`
+				VMs           []string `json:"vms"`
+			} `json:"drsRules"`
+		} `json:"drsSetting"`
+	}
+	if err := json.Unmarshal(f.putBody, &body); err != nil {
+		t.Fatalf("decode PUT body: %v (body=%s)", err, f.putBody)
+	}
+	if len(body.DRSSetting.DRSRules) != 1 {
+		t.Fatalf("expected 1 DRS rule, got %d", len(body.DRSSetting.DRSRules))
+	}
+	rule := body.DRSSetting.DRSRules[0]
+	if rule.OperationType != drsOperationAddRule || rule.RuleType != drsRuleTypeAntiAffinity {
+		t.Fatalf("operationType=%d ruleType=%d", rule.OperationType, rule.RuleType)
+	}
+	if rule.RuleName != "17301-cluster-a-pool1" || rule.RuleIndex != "" || len(rule.VMs) != 0 {
+		t.Fatalf("unexpected rule payload: %+v", rule)
 	}
 }
