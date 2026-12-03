@@ -422,19 +422,38 @@ export default {
 
       const name = normalizeName(this.cluster.metadata?.name);
       const generatedId = normalizeName(this.cluster.status?.clusterName);
+      const id = generatedId || name;
+      const isNew = this.mode === 'create' || !this.cluster.metadata?.creationTimestamp;
 
-      // Only fill missing values. A cluster created after this form is saved
-      // may not have status.clusterName yet; falling back to the name keeps
-      // the rule stable instead of changing it on a later edit.
-      if (!this.value.rancherClusterName && name) {
+      // While the cluster is being created, the name changes on every
+      // keystroke and status.clusterName may appear later; keep following
+      // both so the saved machine config gets the final identity.
+      if (isNew) {
+        this.value.rancherClusterName = name;
+        this.value.rancherClusterId = name ? id : '';
+
+        return;
+      }
+
+      if (!name) {
+        return;
+      }
+
+      const storedName = this.value.rancherClusterName;
+      const storedId = this.value.rancherClusterId;
+      // beta.2 captured the first keystroke when the cluster name started
+      // with that character: both fields hold a strict prefix of the real
+      // name. Repair that value when the cluster is next saved.
+      const truncated = Boolean(storedName) && storedName !== name &&
+        name.startsWith(storedName) && storedId === storedName;
+
+      // For an existing cluster, otherwise fill missing values only so the
+      // rule name stays stable if the cluster is renamed later.
+      if (!storedName || truncated) {
         this.value.rancherClusterName = name;
       }
-      if (!this.value.rancherClusterId) {
-        const id = generatedId || name;
-
-        if (id) {
-          this.value.rancherClusterId = id;
-        }
+      if (!storedId || truncated) {
+        this.value.rancherClusterId = id;
       }
     },
 
