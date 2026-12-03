@@ -437,9 +437,29 @@ func (d *Driver) waitForSSH(timeout, interval time.Duration) error {
 var affinityRuleSettleDelay = 2 * time.Second
 
 // affinityRuleName builds the stable, per-pool rule name requested by
-// operators: <clusterid>-<clustername>-<node-pool-name>.
+// operators: rancher-<rancher-cluster-id>-<rancher-cluster-name>-<pool>.
+// When the Rancher cluster id is not known yet (new clusters), the name is
+// used for both segments and the duplicate segment is omitted:
+// rancher-<rancher-cluster-name>-<pool>.
 func affinityRuleName(clusterID, clusterName, poolName string) string {
-	return clusterID + "-" + clusterName + "-" + poolName
+	clusterID = strings.TrimSpace(clusterID)
+	clusterName = strings.TrimSpace(clusterName)
+	if clusterName == "" {
+		clusterName = clusterID
+	}
+	if clusterID == "" {
+		clusterID = clusterName
+	}
+
+	parts := []string{"rancher"}
+	if clusterID != "" {
+		parts = append(parts, clusterID)
+	}
+	if clusterName != "" && clusterName != clusterID {
+		parts = append(parts, clusterName)
+	}
+	parts = append(parts, poolName)
+	return strings.Join(parts, "-")
 }
 
 // countRulesNamed reports how many rule groups share the exact name. More
@@ -470,17 +490,14 @@ func (d *Driver) ensureAffinityRule(c *fcClient) (int, string, error) {
 		return 0, "", fmt.Errorf("fusioncompute: affinity policy requires a node pool name")
 	}
 
+	rancherClusterID := strings.TrimSpace(d.RancherClusterID)
+	rancherClusterName := strings.TrimSpace(d.RancherClusterName)
+	if rancherClusterID == "" && rancherClusterName == "" {
+		return 0, "", fmt.Errorf("fusioncompute: affinity policy requires the Rancher cluster id or name")
+	}
+
 	clusterURI := strings.TrimRight(d.DCSSiteURI, "/") + "/clusters/" + clusterID
-	cluster, err := c.GetCluster(clusterURI)
-	if err != nil {
-		return 0, "", fmt.Errorf("fusioncompute: resolve cluster %s for affinity policy: %w", clusterURI, err)
-	}
-	clusterName := strings.TrimSpace(cluster.Name)
-	if clusterName == "" {
-		clusterName = clusterID
-		log.Warnf("FusionCompute: cluster %s returned no name; using its id in the affinity rule name", clusterURI)
-	}
-	ruleName := affinityRuleName(clusterID, clusterName, poolName)
+	ruleName := affinityRuleName(rancherClusterID, rancherClusterName, poolName)
 
 	groups, err := c.ListRuleGroups(clusterURI, drsRuleTypeAntiAffinity)
 	if err != nil {
