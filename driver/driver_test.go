@@ -1343,24 +1343,35 @@ func TestClusterIDFromLocation(t *testing.T) {
 // lowest index is preferred when duplicate names already exist.
 func TestFindRuleIndex(t *testing.T) {
 	groups := []RuleGroup{
-		{RuleName: "17301-cluster-a-pool1", RuleIndex: 19255},
+		{RuleName: "rancher-c-m-abcde-my-cluster-pool1", RuleIndex: 19255},
 		{RuleName: "other", RuleIndex: 1},
-		{RuleName: "17301-cluster-a-pool1", RuleIndex: 19253},
+		{RuleName: "rancher-c-m-abcde-my-cluster-pool1", RuleIndex: 19253},
 	}
 
-	index, ok := findRuleIndex(groups, "17301-cluster-a-pool1")
+	index, ok := findRuleIndex(groups, "rancher-c-m-abcde-my-cluster-pool1")
 	if !ok || index != 19253 {
 		t.Fatalf("findRuleIndex = %d,%v; want 19253,true", index, ok)
 	}
-	if _, ok := findRuleIndex(groups, "17301-cluster-a-pool2"); ok {
+	if _, ok := findRuleIndex(groups, "rancher-c-m-abcde-my-cluster-pool2"); ok {
 		t.Fatal("findRuleIndex matched a different rule name")
 	}
 }
 
-// TestAffinityRuleName pins the required per-pool naming format.
+// TestAffinityRuleName pins the required per-pool naming format, including
+// the fallback for a new Rancher cluster whose generated id is not known yet.
 func TestAffinityRuleName(t *testing.T) {
-	if got := affinityRuleName("17301", "cluster-a", "pool1"); got != "17301-cluster-a-pool1" {
-		t.Fatalf("affinityRuleName = %q", got)
+	cases := []struct {
+		clusterID, clusterName, pool, want string
+	}{
+		{"c-m-abcde", "my-cluster", "pool1", "rancher-c-m-abcde-my-cluster-pool1"},
+		{"my-cluster", "my-cluster", "pool1", "rancher-my-cluster-pool1"},
+		{"", "my-cluster", "pool1", "rancher-my-cluster-pool1"},
+		{"c-m-abcde", "", "pool1", "rancher-c-m-abcde-pool1"},
+	}
+	for _, c := range cases {
+		if got := affinityRuleName(c.clusterID, c.clusterName, c.pool); got != c.want {
+			t.Errorf("affinityRuleName(%q, %q, %q) = %q, want %q", c.clusterID, c.clusterName, c.pool, got, c.want)
+		}
 	}
 }
 
@@ -1369,14 +1380,15 @@ func TestAffinityRuleName(t *testing.T) {
 func TestValidateAffinity(t *testing.T) {
 	base := func() *Driver {
 		return &Driver{
-			DCSHostname:    "dcs.example.com",
-			DCSUsername:    "admin",
-			DCSPassword:    "secret",
-			DCSSiteURI:     "/service/sites/1",
-			TemplateID:     "tpl",
-			PortGroupURN:   "urn:pg",
-			DatastoreURN:   "urn:ds",
-			EnableAffinity: true,
+			DCSHostname:        "dcs.example.com",
+			DCSUsername:        "admin",
+			DCSPassword:        "secret",
+			DCSSiteURI:         "/service/sites/1",
+			TemplateID:         "tpl",
+			PortGroupURN:       "urn:pg",
+			DatastoreURN:       "urn:ds",
+			EnableAffinity:     true,
+			RancherClusterName: "my-cluster",
 		}
 	}
 
@@ -1398,8 +1410,14 @@ func TestValidateAffinity(t *testing.T) {
 	}
 
 	d.NodePoolName = "pool1"
+	d.RancherClusterName = ""
+	if err := d.validate(); err == nil {
+		t.Fatal("affinity without the Rancher cluster id/name should be rejected")
+	}
+
+	d.RancherClusterName = "my-cluster"
 	if err := d.validate(); err != nil {
-		t.Fatalf("affinity with location and pool name should validate: %v", err)
+		t.Fatalf("affinity with location, pool name, and Rancher cluster should validate: %v", err)
 	}
 }
 
@@ -1408,23 +1426,27 @@ func TestValidateAffinity(t *testing.T) {
 func TestSetConfigFromFlagsAffinity(t *testing.T) {
 	d := NewDriver("n", "/tmp")
 	opts := fakeDriverOptions{
-		"fusioncompute-dcs-hostname":    "dcs.example.com",
-		"fusioncompute-dcs-username":    "admin",
-		"fusioncompute-dcs-password":    "secret",
-		"fusioncompute-dcs-site-uri":    "/service/sites/1",
-		"fusioncompute-template-id":     "tpl",
-		"fusioncompute-port-group-urn":  "urn:pg",
-		"fusioncompute-datastore-urn":   "urn:ds",
-		"fusioncompute-location":        "urn:sites:1:clusters:17301",
-		"fusioncompute-enable-affinity": true,
-		"fusioncompute-node-pool-name":  "pool1",
+		"fusioncompute-dcs-hostname":         "dcs.example.com",
+		"fusioncompute-dcs-username":         "admin",
+		"fusioncompute-dcs-password":         "secret",
+		"fusioncompute-dcs-site-uri":         "/service/sites/1",
+		"fusioncompute-template-id":          "tpl",
+		"fusioncompute-port-group-urn":       "urn:pg",
+		"fusioncompute-datastore-urn":        "urn:ds",
+		"fusioncompute-location":             "urn:sites:1:clusters:17301",
+		"fusioncompute-enable-affinity":      true,
+		"fusioncompute-node-pool-name":       "pool1",
+		"fusioncompute-rancher-cluster-id":   "c-m-abcde",
+		"fusioncompute-rancher-cluster-name": "my-cluster",
 	}
 
 	if err := d.SetConfigFromFlags(opts); err != nil {
 		t.Fatalf("SetConfigFromFlags: %v", err)
 	}
-	if !d.EnableAffinity || d.NodePoolName != "pool1" {
-		t.Fatalf("EnableAffinity=%v NodePoolName=%q", d.EnableAffinity, d.NodePoolName)
+	if !d.EnableAffinity || d.NodePoolName != "pool1" ||
+		d.RancherClusterID != "c-m-abcde" || d.RancherClusterName != "my-cluster" {
+		t.Fatalf("EnableAffinity=%v NodePoolName=%q RancherClusterID=%q RancherClusterName=%q",
+			d.EnableAffinity, d.NodePoolName, d.RancherClusterID, d.RancherClusterName)
 	}
 }
 
@@ -1486,8 +1508,7 @@ func newFCAffinityFixture(t *testing.T, pageSize, newIndex int, groups []RuleGro
 	})
 	mux.HandleFunc(testSiteURI+"/clusters/17301", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut {
-			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"uri":"`+testSiteURI+`/clusters/17301","urn":"urn:sites:1:clusters:17301","name":"cluster-a"}`)
+			http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
 			return
 		}
 
@@ -1496,7 +1517,7 @@ func newFCAffinityFixture(t *testing.T, pageSize, newIndex int, groups []RuleGro
 		f.putCount++
 		f.putBody = body
 		f.ruleGroups = append(f.ruleGroups, RuleGroup{
-			RuleName:  "17301-cluster-a-pool1",
+			RuleName:  "rancher-c-m-abcde-my-cluster-pool1",
 			RuleIndex: f.newIndex,
 			RuleType:  drsRuleTypeAntiAffinity,
 		})
@@ -1568,6 +1589,8 @@ func (f *fcAffinityFixture) driver(t *testing.T) *Driver {
 	d.Location = "urn:sites:1:clusters:17301"
 	d.EnableAffinity = true
 	d.NodePoolName = "pool1"
+	d.RancherClusterID = "c-m-abcde"
+	d.RancherClusterName = "my-cluster"
 	d.SkipTLSVerify = true
 	return d
 }
@@ -1579,7 +1602,7 @@ func TestEnsureAffinityRuleReusesExistingRule(t *testing.T) {
 	f := newFCAffinityFixture(t, 2, 19255, []RuleGroup{
 		{RuleName: "other-1", RuleIndex: 1},
 		{RuleName: "other-2", RuleIndex: 2},
-		{RuleName: "17301-cluster-a-pool1", RuleIndex: 19253},
+		{RuleName: "rancher-c-m-abcde-my-cluster-pool1", RuleIndex: 19253},
 	})
 	d := f.driver(t)
 	c, err := d.newClient()
@@ -1591,8 +1614,8 @@ func TestEnsureAffinityRuleReusesExistingRule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ensureAffinityRule: %v", err)
 	}
-	if name != "17301-cluster-a-pool1" || index != 19253 {
-		t.Fatalf("rule = %q/%d, want 17301-cluster-a-pool1/19253", name, index)
+	if name != "rancher-c-m-abcde-my-cluster-pool1" || index != 19253 {
+		t.Fatalf("rule = %q/%d, want rancher-c-m-abcde-my-cluster-pool1/19253", name, index)
 	}
 	if f.putCount != 0 {
 		t.Fatalf("existing rule must not be created again (PUT count=%d)", f.putCount)
@@ -1606,7 +1629,7 @@ func TestEnsureAffinityRulePaginatesWhenTotalMissing(t *testing.T) {
 	f := newFCAffinityFixture(t, 2, 19255, []RuleGroup{
 		{RuleName: "other-1", RuleIndex: 1},
 		{RuleName: "other-2", RuleIndex: 2},
-		{RuleName: "17301-cluster-a-pool1", RuleIndex: 19253},
+		{RuleName: "rancher-c-m-abcde-my-cluster-pool1", RuleIndex: 19253},
 	})
 	f.omitTotal = true
 	d := f.driver(t)
@@ -1619,8 +1642,8 @@ func TestEnsureAffinityRulePaginatesWhenTotalMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ensureAffinityRule: %v", err)
 	}
-	if name != "17301-cluster-a-pool1" || index != 19253 {
-		t.Fatalf("rule = %q/%d, want 17301-cluster-a-pool1/19253", name, index)
+	if name != "rancher-c-m-abcde-my-cluster-pool1" || index != 19253 {
+		t.Fatalf("rule = %q/%d, want rancher-c-m-abcde-my-cluster-pool1/19253", name, index)
 	}
 	if f.putCount != 0 {
 		t.Fatalf("existing rule must not be created again (PUT count=%d)", f.putCount)
@@ -1645,8 +1668,8 @@ func TestEnsureAffinityRuleCreatesRule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ensureAffinityRule: %v", err)
 	}
-	if name != "17301-cluster-a-pool1" || index != 19255 {
-		t.Fatalf("rule = %q/%d, want 17301-cluster-a-pool1/19255", name, index)
+	if name != "rancher-c-m-abcde-my-cluster-pool1" || index != 19255 {
+		t.Fatalf("rule = %q/%d, want rancher-c-m-abcde-my-cluster-pool1/19255", name, index)
 	}
 	if f.putCount != 1 {
 		t.Fatalf("PUT count = %d, want 1", f.putCount)
@@ -1673,7 +1696,7 @@ func TestEnsureAffinityRuleCreatesRule(t *testing.T) {
 	if rule.OperationType != drsOperationAddRule || rule.RuleType != drsRuleTypeAntiAffinity {
 		t.Fatalf("operationType=%d ruleType=%d", rule.OperationType, rule.RuleType)
 	}
-	if rule.RuleName != "17301-cluster-a-pool1" || rule.RuleIndex != "" || len(rule.VMs) != 0 {
+	if rule.RuleName != "rancher-c-m-abcde-my-cluster-pool1" || rule.RuleIndex != "" || len(rule.VMs) != 0 {
 		t.Fatalf("unexpected rule payload: %+v", rule)
 	}
 }
