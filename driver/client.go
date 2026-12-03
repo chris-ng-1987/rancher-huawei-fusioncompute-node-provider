@@ -95,6 +95,15 @@ const (
 	maxRuleGroupPages = 50
 )
 
+// Cluster is the subset of FusionCompute's cluster object needed for the
+// legacy anti-affinity rule name used by machine configs that predate the
+// Rancher cluster identity fields.
+type Cluster struct {
+	URI  string `json:"uri"`
+	URN  string `json:"urn"`
+	Name string `json:"name"`
+}
+
 // RuleGroup is one entry from the cluster's rule-group list. ruleIndex is
 // the identifier assigned to a VM in vmConfig.properties.ruleIndex.
 type RuleGroup struct {
@@ -622,6 +631,20 @@ func findRuleIndex(groups []RuleGroup, ruleName string) (int, bool) {
 		}
 	}
 	return index, found
+}
+
+// GetCluster reads a cluster by its API path. It is only used to preserve
+// the legacy rule name for machine configs created before the Rancher
+// cluster identity fields existed.
+func (c *fcClient) GetCluster(clusterURI string) (*Cluster, error) {
+	if err := c.ensureSite(); err != nil {
+		return nil, err
+	}
+	var cluster Cluster
+	if err := c.doJSON(http.MethodGet, clusterURI, nil, &cluster); err != nil {
+		return nil, err
+	}
+	return &cluster, nil
 }
 
 // ListRuleGroups returns every DRS rule of the requested type in a cluster,

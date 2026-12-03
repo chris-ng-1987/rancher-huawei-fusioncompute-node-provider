@@ -43,7 +43,9 @@ portGroupUrn: urn:sites:1:dvswitchs:1:portgroups:1
 # K3s/RKE2 cluster identity (not the FusionCompute cluster) and joins every
 # clone to it. The Rancher UI fills nodePoolName and the Rancher cluster
 # identity automatically; for Terraform/API-created configs set them here.
-# location is required.
+# Configs without the Rancher identity keep the legacy
+# <fc-cluster-id>-<fc-cluster-name>-<node-pool-name> rule name so existing
+# pools can still scale. location is required.
 enableAffinity: false
 nodePoolName: ""
 rancherClusterId: ""
