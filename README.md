@@ -426,7 +426,11 @@ The driver never deletes the rule; it remains on the cluster after the pool is r
 The setting applies to VMs cloned after it is saved; machines already provisioned for the
 pool are not retroactively moved into the rule. For a config created outside the UI, set
 `nodePoolName`, `rancherClusterId`, and `rancherClusterName` (or the matching
-`--fusioncompute-*` flags); `location` is required when affinity is enabled.
+`--fusioncompute-*` flags); `location` is required when affinity is enabled. Machine
+configs created by `v0.3.0-beta.1` have no Rancher identity fields yet; the driver keeps
+their legacy `<fc-cluster-id>-<fc-cluster-name>-<node-pool-name>` rule name so existing
+pools can still scale. Edit and save the pool to adopt the new `rancher-...` name; VMs
+already in the legacy rule are not moved automatically.
 
 `deploy/fusioncomputeconfig.yaml` is a ready-to-edit example `FusioncomputeConfig`.
 

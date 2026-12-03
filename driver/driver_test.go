@@ -1367,11 +1367,20 @@ func TestAffinityRuleName(t *testing.T) {
 		{"my-cluster", "my-cluster", "pool1", "rancher-my-cluster-pool1"},
 		{"", "my-cluster", "pool1", "rancher-my-cluster-pool1"},
 		{"c-m-abcde", "", "pool1", "rancher-c-m-abcde-pool1"},
+		{"fleet-default/my-cluster", "my cluster", "pool/1", "rancher-fleet-default-my-cluster-my-cluster-pool-1"},
 	}
 	for _, c := range cases {
 		if got := affinityRuleName(c.clusterID, c.clusterName, c.pool); got != c.want {
 			t.Errorf("affinityRuleName(%q, %q, %q) = %q, want %q", c.clusterID, c.clusterName, c.pool, got, c.want)
 		}
+	}
+}
+
+// TestLegacyAffinityRuleName pins the pre-Rancher-identity format so
+// v0.3.0-beta.1 configs keep joining their existing rule.
+func TestLegacyAffinityRuleName(t *testing.T) {
+	if got := legacyAffinityRuleName("17301", "cluster-a", "pool1"); got != "17301-cluster-a-pool1" {
+		t.Fatalf("legacyAffinityRuleName = %q", got)
 	}
 }
 
@@ -1411,8 +1420,8 @@ func TestValidateAffinity(t *testing.T) {
 
 	d.NodePoolName = "pool1"
 	d.RancherClusterName = ""
-	if err := d.validate(); err == nil {
-		t.Fatal("affinity without the Rancher cluster id/name should be rejected")
+	if err := d.validate(); err != nil {
+		t.Fatalf("legacy affinity config without a Rancher cluster identity should validate: %v", err)
 	}
 
 	d.RancherClusterName = "my-cluster"
@@ -1507,6 +1516,11 @@ func newFCAffinityFixture(t *testing.T, pageSize, newIndex int, groups []RuleGro
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc(testSiteURI+"/clusters/17301", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"name":"cluster-a"}`)
+			return
+		}
 		if r.Method != http.MethodPut {
 			http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
 			return
@@ -1647,6 +1661,33 @@ func TestEnsureAffinityRulePaginatesWhenTotalMissing(t *testing.T) {
 	}
 	if f.putCount != 0 {
 		t.Fatalf("existing rule must not be created again (PUT count=%d)", f.putCount)
+	}
+}
+
+// TestEnsureAffinityRuleLegacyNameFallback verifies a machine config created
+// before the Rancher identity fields still reuses its existing
+// FusionCompute-based rule instead of creating a second rule.
+func TestEnsureAffinityRuleLegacyNameFallback(t *testing.T) {
+	f := newFCAffinityFixture(t, 2, 19255, []RuleGroup{
+		{RuleName: "17301-cluster-a-pool1", RuleIndex: 19253},
+	})
+	d := f.driver(t)
+	d.RancherClusterID = ""
+	d.RancherClusterName = ""
+	c, err := d.newClient()
+	if err != nil {
+		t.Fatalf("newClient: %v", err)
+	}
+
+	index, name, err := d.ensureAffinityRule(c)
+	if err != nil {
+		t.Fatalf("ensureAffinityRule: %v", err)
+	}
+	if name != "17301-cluster-a-pool1" || index != 19253 {
+		t.Fatalf("rule = %q/%d, want 17301-cluster-a-pool1/19253", name, index)
+	}
+	if f.putCount != 0 {
+		t.Fatalf("legacy rule must not be created again (PUT count=%d)", f.putCount)
 	}
 }
 
