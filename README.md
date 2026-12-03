@@ -18,14 +18,16 @@ shipped as a monorepo with two artifacts that are built and released together:
 
 ---
 
-## TL;DR — install the v0.3.0-beta.1 pre-release
+## TL;DR — install the v0.3.0-beta.2 pre-release
 
-The beta release ([v0.3.0-beta.1](https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/tag/v0.3.0-beta.1))
-adds optional per-pool FusionCompute DRS anti-affinity: a UI toggle on the machine-pool
-form, automatic rule naming and reuse based on the Rancher cluster
-(`rancher-<cluster-id>-<cluster-name>-<node-pool-name>`), paginated rule lookup, and
-`vmConfig.properties.ruleIndex` on clone so a pool's VMs stay
-mutually exclusive. It includes everything from the stable
+The beta release ([v0.3.0-beta.2](https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/tag/v0.3.0-beta.2))
+refines the per-pool FusionCompute DRS anti-affinity feature to name rules with the
+Rancher/K3s/RKE2 cluster identity
+(`rancher-<cluster-id>-<cluster-name>-<node-pool-name>`), and keeps pools created by
+`v0.3.0-beta.1` on their legacy rule name so they can continue to scale. It includes the
+anti-affinity feature from `v0.3.0-beta.1`: the UI toggle, paginated rule lookup, and
+`vmConfig.properties.ruleIndex` on clone so a pool's VMs stay mutually exclusive. It
+includes everything from the stable
 [v0.2.0](https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/tag/v0.2.0)
 release, which remains available. It publishes the linux/amd64 driver binary and the UI
 bundle. The manifests in `deploy/` already point at those artifacts — no build is needed.
@@ -49,7 +51,7 @@ kubectl -n cattle-ui-plugin-system get uiplugin fusioncompute -w
 Then create a **FusionCompute** cloud credential (**Cluster Management → Cloud
 Credentials**) and add a node pool with the custom machine-pool form. On arm64, change
 `spec.url` in `nodedriver.yaml` to the `linux_arm64` asset and replace `spec.checksum`
-with its sha256 from [`checksums.txt`](https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/download/v0.3.0-beta.1/checksums.txt).
+with its sha256 from [`checksums.txt`](https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/download/v0.3.0-beta.2/checksums.txt).
 See [Deploy on Rancher](#deploy-on-rancher) for the full details.
 
 ---
@@ -280,7 +282,7 @@ Apply the manifests in `deploy/` against the cluster that hosts Rancher
 - `proxyendpoint.yaml` — the allow-list for the live dropdowns (see
   [Live dropdowns](#3-live-dropdowns)).
 
-The checked-in manifests already point at the v0.3.0-beta.1 pre-release artifacts. If you
+The checked-in manifests already point at the v0.3.0-beta.2 pre-release artifacts. If you
 build and publish your own, update:
 
 - `nodedriver.yaml` → `spec.url` (the binary; use the matching OS/arch release asset).
