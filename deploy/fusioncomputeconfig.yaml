@@ -37,6 +37,14 @@ datastoreUrn: urn:sites:1:datastores:1
 location: urn:sites:1:clusters:1
 portGroupUrn: urn:sites:1:dvswitchs:1:portgroups:1
 
+# Optional anti-affinity: keep this machine pool's VMs mutually exclusive.
+# When enabled, the driver creates/reuses one DRS rule per pool named
+# <clusterid>-<clustername>-<node-pool-name> and joins every clone to it.
+# The Rancher UI sets nodePoolName automatically; for Terraform/API-created
+# configs set it to the machine pool name. location is required.
+enableAffinity: false
+nodePoolName: ""
+
 # --- Networking: the guest NIC always uses DHCP, so each node in a pool
 # gets its own address.
 
