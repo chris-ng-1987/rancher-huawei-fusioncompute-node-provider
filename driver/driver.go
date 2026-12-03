@@ -454,6 +454,9 @@ func (d *Driver) validate() error {
 		if strings.TrimSpace(d.Location) == "" {
 			return fmt.Errorf("fusioncompute driver: --fusioncompute-enable-affinity requires --fusioncompute-location (the FusionCompute cluster URN)")
 		}
+		if _, err := clusterIDFromLocation(d.Location); err != nil {
+			return fmt.Errorf("fusioncompute driver: invalid --fusioncompute-location for affinity: %w", err)
+		}
 		if d.NodePoolName == "" {
 			return fmt.Errorf("fusioncompute driver: --fusioncompute-enable-affinity requires --fusioncompute-node-pool-name (the Rancher UI sets this automatically)")
 		}
