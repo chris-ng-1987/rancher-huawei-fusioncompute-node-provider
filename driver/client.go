@@ -95,8 +95,9 @@ const (
 	maxRuleGroupPages = 50
 )
 
-// Cluster is the subset of FusionCompute's cluster object needed to build
-// the anti-affinity rule name.
+// Cluster is the subset of FusionCompute's cluster object needed for the
+// legacy anti-affinity rule name used by machine configs that predate the
+// Rancher cluster identity fields.
 type Cluster struct {
 	URI  string `json:"uri"`
 	URN  string `json:"urn"`
@@ -632,8 +633,9 @@ func findRuleIndex(groups []RuleGroup, ruleName string) (int, bool) {
 	return index, found
 }
 
-// GetCluster reads a cluster by its API path. The name is used in the
-// anti-affinity rule name.
+// GetCluster reads a cluster by its API path. It is only used to preserve
+// the legacy rule name for machine configs created before the Rancher
+// cluster identity fields existed.
 func (c *fcClient) GetCluster(clusterURI string) (*Cluster, error) {
 	if err := c.ensureSite(); err != nil {
 		return nil, err

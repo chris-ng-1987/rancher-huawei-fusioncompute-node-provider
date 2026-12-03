@@ -22,8 +22,9 @@ shipped as a monorepo with two artifacts that are built and released together:
 
 The beta release ([v0.3.0-beta.1](https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/tag/v0.3.0-beta.1))
 adds optional per-pool FusionCompute DRS anti-affinity: a UI toggle on the machine-pool
-form, automatic rule naming and reuse (`<clusterid>-<clustername>-<node-pool-name>`),
-paginated rule lookup, and `vmConfig.properties.ruleIndex` on clone so a pool's VMs stay
+form, automatic rule naming and reuse based on the Rancher cluster
+(`rancher-<cluster-id>-<cluster-name>-<node-pool-name>`), paginated rule lookup, and
+`vmConfig.properties.ruleIndex` on clone so a pool's VMs stay
 mutually exclusive. It includes everything from the stable
 [v0.2.0](https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/tag/v0.2.0)
 release, which remains available. It publishes the linux/amd64 driver binary and the UI
@@ -407,9 +408,12 @@ hidden (SSH is always 22 and a path-based key is for standalone docker-machine);
 Enable **Keep the VMs in this pool mutually exclusive (anti-affinity)** to stop a machine
 pool's VMs from sharing a FusionCompute host. The driver:
 
-1. resolves the cluster from **Cluster (Location)** and reads its name;
-2. builds the rule name `<clusterid>-<clustername>-<node-pool-name>` (the UI supplies the
-   machine-pool name automatically);
+1. uses the **Rancher/K3s/RKE2 cluster** identity and **Cluster (Location)** (the
+   FusionCompute cluster that hosts the rule);
+2. builds the rule name `rancher-<cluster-id>-<cluster-name>-<node-pool-name>` from the
+   Rancher cluster ID, Rancher cluster name, and machine-pool name. For a newly created
+   cluster whose generated ID is not available yet, the ID falls back to the name and the
+   duplicate segment is omitted: `rancher-<cluster-name>-<node-pool-name>`;
 3. pages through `GET {cluster}/rulegroups?...&ruleType=2` and reuses the rule when that
    exact name already exists;
 4. otherwise creates it with `PUT {cluster}` and the `drsSetting.drsRules` body
@@ -421,8 +425,12 @@ All VMs in one pool therefore join the same rule, while each pool gets its own r
 The driver never deletes the rule; it remains on the cluster after the pool is removed.
 The setting applies to VMs cloned after it is saved; machines already provisioned for the
 pool are not retroactively moved into the rule. For a config created outside the UI, set
-`nodePoolName` (or `--fusioncompute-node-pool-name`) to the pool name; `location` is
-required when affinity is enabled.
+`nodePoolName`, `rancherClusterId`, and `rancherClusterName` (or the matching
+`--fusioncompute-*` flags); `location` is required when affinity is enabled. Machine
+configs created by `v0.3.0-beta.1` have no Rancher identity fields yet; the driver keeps
+their legacy `<fc-cluster-id>-<fc-cluster-name>-<node-pool-name>` rule name so existing
+pools can still scale. Edit and save the pool to adopt the new `rancher-...` name; VMs
+already in the legacy rule are not moved automatically.
 
 `deploy/fusioncomputeconfig.yaml` is a ready-to-edit example `FusioncomputeConfig`.
 
@@ -448,6 +456,8 @@ docker-machine create -d fusioncompute \
   --fusioncompute-location="urn:sites:1:clusters:1" \
   --fusioncompute-enable-affinity \
   --fusioncompute-node-pool-name="pool1" \
+  --fusioncompute-rancher-cluster-id="c-m-abcde" \
+  --fusioncompute-rancher-cluster-name="my-cluster" \
   --fusioncompute-generate-password=true \
   --fusioncompute-ssh-user=root \
   my-node-01
@@ -576,6 +586,8 @@ Every flag also accepts an environment variable (see the table below).
 | `--fusioncompute-location`            | `FUSIONCOMPUTE_LOCATION`      | no       | FusionCompute location (cluster) URN; required when affinity is enabled |
 | `--fusioncompute-enable-affinity`     | `FUSIONCOMPUTE_ENABLE_AFFINITY`| no      | Keep a node pool's VMs mutually exclusive via one DRS anti-affinity rule (default `false`) |
 | `--fusioncompute-node-pool-name`      | `FUSIONCOMPUTE_NODE_POOL_NAME`| no       | Pool segment of the anti-affinity rule name; required when affinity is enabled (the Rancher UI sets it automatically) |
+| `--fusioncompute-rancher-cluster-id`  | `FUSIONCOMPUTE_RANCHER_CLUSTER_ID`| no    | Rancher/K3s/RKE2 cluster ID used in the anti-affinity rule name (e.g. `c-m-abcde`); the Rancher UI sets it automatically |
+| `--fusioncompute-rancher-cluster-name`| `FUSIONCOMPUTE_RANCHER_CLUSTER_NAME`| no  | Rancher/K3s/RKE2 cluster name used in the anti-affinity rule name; the Rancher UI sets it automatically |
 | `--fusioncompute-vm-description`      | `FUSIONCOMPUTE_VM_DESCRIPTION`| no       | Description shown on the cloned VM (default `Provisioned by docker-machine-driver-fusioncompute`) |
 | `--fusioncompute-ssh-user`            | `FUSIONCOMPUTE_SSH_USER`      | no       | OS user docker-machine SSHes in as (default `root`) |
 | `--fusioncompute-ssh-private-key`     | `FUSIONCOMPUTE_SSH_PRIVATE_KEY`| no      | Unencrypted private key contents for key-only initial access; template must already trust the matching public key. Mutually exclusive with the password/reset and key-path options |

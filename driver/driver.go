@@ -55,10 +55,16 @@ type Driver struct {
 	// When EnableAffinity is true the driver ensures the FusionCompute
 	// cluster has one DRS anti-affinity rule for this node pool and joins
 	// every cloned VM to it, keeping the pool's VMs mutually exclusive.
-	// NodePoolName is the pool segment of the rule name and is populated by
-	// the Rancher UI; standalone docker-machine users must pass it.
-	EnableAffinity bool   `json:",omitempty"`
-	NodePoolName   string `json:",omitempty"`
+	// NodePoolName, RancherClusterID, and RancherClusterName form the rule
+	// name and are populated by the Rancher UI; standalone docker-machine
+	// users should pass them. The cluster identity is the Rancher/K3s/RKE2
+	// cluster, not the FusionCompute cluster. Machine configs created before
+	// these fields existed keep the legacy rule name so existing pools can
+	// still scale.
+	EnableAffinity     bool   `json:",omitempty"`
+	NodePoolName       string `json:",omitempty"`
+	RancherClusterID   string `json:",omitempty"`
+	RancherClusterName string `json:",omitempty"`
 
 	// Guest password reset is exposed via --fusioncompute-set-vm-password.
 	// FusionCompute only honours vmCustomization.password when
@@ -249,13 +255,23 @@ func (d *Driver) GetCreateFlags() []mcnflag.Flag {
 		},
 		mcnflag.BoolFlag{
 			Name:   "fusioncompute-enable-affinity",
-			Usage:  "Keep the VMs of one node pool mutually exclusive by creating/reusing a FusionCompute DRS anti-affinity rule and assigning each clone to it (requires --fusioncompute-location and --fusioncompute-node-pool-name)",
+			Usage:  "Keep the VMs of one node pool mutually exclusive by creating/reusing a FusionCompute DRS anti-affinity rule and assigning each clone to it (requires --fusioncompute-location and --fusioncompute-node-pool-name; the Rancher cluster identity is used in the rule name when available)",
 			EnvVar: "FUSIONCOMPUTE_ENABLE_AFFINITY",
 		},
 		mcnflag.StringFlag{
 			Name:   "fusioncompute-node-pool-name",
-			Usage:  "Node/machine-pool name used in the anti-affinity rule name (<clusterid>-<clustername>-<node-pool-name>); the Rancher UI sets it automatically",
+			Usage:  "Node/machine-pool name used in the anti-affinity rule name; the Rancher UI sets it automatically",
 			EnvVar: "FUSIONCOMPUTE_NODE_POOL_NAME",
+		},
+		mcnflag.StringFlag{
+			Name:   "fusioncompute-rancher-cluster-id",
+			Usage:  "Rancher/K3s/RKE2 cluster ID used in the anti-affinity rule name (e.g. c-m-abcde); the Rancher UI sets it automatically. Legacy configs without it keep the old FusionCompute-based rule name",
+			EnvVar: "FUSIONCOMPUTE_RANCHER_CLUSTER_ID",
+		},
+		mcnflag.StringFlag{
+			Name:   "fusioncompute-rancher-cluster-name",
+			Usage:  "Rancher/K3s/RKE2 cluster name used in the anti-affinity rule name; the Rancher UI sets it automatically. Legacy configs without it keep the old FusionCompute-based rule name",
+			EnvVar: "FUSIONCOMPUTE_RANCHER_CLUSTER_NAME",
 		},
 		mcnflag.StringFlag{
 			Name:   "fusioncompute-vm-description",
@@ -338,6 +354,8 @@ func (d *Driver) SetConfigFromFlags(opts drivers.DriverOptions) error {
 	d.Location = opts.String("fusioncompute-location")
 	d.EnableAffinity = opts.Bool("fusioncompute-enable-affinity")
 	d.NodePoolName = strings.TrimSpace(opts.String("fusioncompute-node-pool-name"))
+	d.RancherClusterID = strings.TrimSpace(opts.String("fusioncompute-rancher-cluster-id"))
+	d.RancherClusterName = strings.TrimSpace(opts.String("fusioncompute-rancher-cluster-name"))
 	if description := opts.String("fusioncompute-vm-description"); description != "" {
 		d.VMDescription = description
 	}
