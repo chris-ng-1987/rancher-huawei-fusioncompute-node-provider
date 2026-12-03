@@ -683,7 +683,12 @@ func (c *fcClient) ListRuleGroups(clusterURI string, ruleType int) ([]RuleGroup,
 			return nil, err
 		}
 		all = append(all, page.Groups...)
-		if len(page.Groups) == 0 || len(all) >= page.Total {
+		if len(page.Groups) == 0 {
+			break
+		}
+		// Some builds omit `total` (it decodes as 0). Only trust it when it
+		// was actually returned, otherwise keep walking until an empty page.
+		if page.Total > 0 && len(all) >= page.Total {
 			break
 		}
 	}

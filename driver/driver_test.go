@@ -1385,7 +1385,14 @@ func TestValidateAffinity(t *testing.T) {
 	}
 
 	d := base()
+	d.Location = "urn:sites:1"
+	d.NodePoolName = "pool1"
+	if err := d.validate(); err == nil {
+		t.Fatal("affinity with an unparseable location should be rejected")
+	}
+
 	d.Location = "urn:sites:1:clusters:17301"
+	d.NodePoolName = ""
 	if err := d.validate(); err == nil {
 		t.Fatal("affinity without a node pool name should be rejected")
 	}
@@ -1454,9 +1461,10 @@ func TestBuildCloneSpecRuleIndex(t *testing.T) {
 // calls used by the anti-affinity flow over self-signed TLS, like a factory
 // VRM. It caps each rule-group page so pagination is exercised.
 type fcAffinityFixture struct {
-	server   *httptest.Server
-	pageSize int
-	newIndex int
+	server    *httptest.Server
+	pageSize  int
+	newIndex  int
+	omitTotal bool
 
 	mu         sync.Mutex
 	ruleGroups []RuleGroup
@@ -1520,10 +1528,17 @@ func newFCAffinityFixture(t *testing.T, pageSize, newIndex int, groups []RuleGro
 			}
 			page = append([]RuleGroup(nil), f.ruleGroups[offset:end]...)
 		}
-		data, _ := json.Marshal(struct {
-			Total  int         `json:"total"`
-			Groups []RuleGroup `json:"groups"`
-		}{Total: total, Groups: page})
+		var data []byte
+		if f.omitTotal {
+			data, _ = json.Marshal(struct {
+				Groups []RuleGroup `json:"groups"`
+			}{Groups: page})
+		} else {
+			data, _ = json.Marshal(struct {
+				Total  int         `json:"total"`
+				Groups []RuleGroup `json:"groups"`
+			}{Total: total, Groups: page})
+		}
 		f.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -1584,9 +1599,41 @@ func TestEnsureAffinityRuleReusesExistingRule(t *testing.T) {
 	}
 }
 
+// TestEnsureAffinityRulePaginatesWhenTotalMissing verifies the driver keeps
+// walking pages when FusionCompute omits `total` instead of stopping after
+// the first page and missing an existing rule.
+func TestEnsureAffinityRulePaginatesWhenTotalMissing(t *testing.T) {
+	f := newFCAffinityFixture(t, 2, 19255, []RuleGroup{
+		{RuleName: "other-1", RuleIndex: 1},
+		{RuleName: "other-2", RuleIndex: 2},
+		{RuleName: "17301-cluster-a-pool1", RuleIndex: 19253},
+	})
+	f.omitTotal = true
+	d := f.driver(t)
+	c, err := d.newClient()
+	if err != nil {
+		t.Fatalf("newClient: %v", err)
+	}
+
+	index, name, err := d.ensureAffinityRule(c)
+	if err != nil {
+		t.Fatalf("ensureAffinityRule: %v", err)
+	}
+	if name != "17301-cluster-a-pool1" || index != 19253 {
+		t.Fatalf("rule = %q/%d, want 17301-cluster-a-pool1/19253", name, index)
+	}
+	if f.putCount != 0 {
+		t.Fatalf("existing rule must not be created again (PUT count=%d)", f.putCount)
+	}
+}
+
 // TestEnsureAffinityRuleCreatesRule verifies a missing rule is created with
 // the FusionCompute request shape and its new index is read back.
 func TestEnsureAffinityRuleCreatesRule(t *testing.T) {
+	oldDelay := affinityRuleSettleDelay
+	affinityRuleSettleDelay = 0
+	t.Cleanup(func() { affinityRuleSettleDelay = oldDelay })
+
 	f := newFCAffinityFixture(t, 2, 19255, nil)
 	d := f.driver(t)
 	c, err := d.newClient()

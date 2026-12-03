@@ -429,10 +429,31 @@ func (d *Driver) waitForSSH(timeout, interval time.Duration) error {
 	return fmt.Errorf("fusioncompute: SSH %s not reachable: %w", addr, last)
 }
 
+// affinityRuleSettleDelay is how long the driver waits after creating a
+// rule before reading the list back. Rancher can provision several machines
+// of a pool concurrently; the delay lets concurrent rule creates become
+// visible so every job converges on the same (lowest) ruleIndex. It is a
+// variable so unit tests can remove the wait.
+var affinityRuleSettleDelay = 2 * time.Second
+
 // affinityRuleName builds the stable, per-pool rule name requested by
 // operators: <clusterid>-<clustername>-<node-pool-name>.
 func affinityRuleName(clusterID, clusterName, poolName string) string {
 	return clusterID + "-" + clusterName + "-" + poolName
+}
+
+// countRulesNamed reports how many rule groups share the exact name. More
+// than one means concurrent creates won the race (or an operator created a
+// duplicate manually); the driver still converges on the lowest index but
+// logs the condition.
+func countRulesNamed(groups []RuleGroup, ruleName string) int {
+	count := 0
+	for _, group := range groups {
+		if group.RuleName == ruleName {
+			count++
+		}
+	}
+	return count
 }
 
 // ensureAffinityRule returns the ruleIndex of the pool's DRS anti-affinity
@@ -469,6 +490,9 @@ func (d *Driver) ensureAffinityRule(c *fcClient) (int, string, error) {
 		if index <= 0 {
 			return 0, ruleName, fmt.Errorf("fusioncompute: anti-affinity rule %q has invalid ruleIndex %d", ruleName, index)
 		}
+		if n := countRulesNamed(groups, ruleName); n > 1 {
+			log.Warnf("FusionCompute: found %d anti-affinity rules named %q; using the lowest index %d", n, ruleName, index)
+		}
 		log.Infof("FusionCompute: reusing anti-affinity rule %q (index %d)", ruleName, index)
 		return index, ruleName, nil
 	}
@@ -482,6 +506,9 @@ func (d *Driver) ensureAffinityRule(c *fcClient) (int, string, error) {
 				if index <= 0 {
 					return 0, ruleName, fmt.Errorf("fusioncompute: anti-affinity rule %q has invalid ruleIndex %d", ruleName, index)
 				}
+				if n := countRulesNamed(groups, ruleName); n > 1 {
+					log.Warnf("FusionCompute: found %d anti-affinity rules named %q; using the lowest index %d", n, ruleName, index)
+				}
 				log.Infof("FusionCompute: reusing anti-affinity rule %q created concurrently (index %d)", ruleName, index)
 				return index, ruleName, nil
 			}
@@ -490,7 +517,10 @@ func (d *Driver) ensureAffinityRule(c *fcClient) (int, string, error) {
 	}
 
 	// The create response does not reliably include the new ruleIndex, so
-	// re-read the rule list (allowing for a short propagation delay).
+	// re-read the rule list. Wait briefly first so other pool machines that
+	// created the same rule concurrently are visible, then converge on the
+	// lowest index.
+	time.Sleep(affinityRuleSettleDelay)
 	var lastErr error
 	for attempt := 0; attempt < 5; attempt++ {
 		groups, err := c.ListRuleGroups(clusterURI, drsRuleTypeAntiAffinity)
@@ -498,6 +528,9 @@ func (d *Driver) ensureAffinityRule(c *fcClient) (int, string, error) {
 			if index, ok := findRuleIndex(groups, ruleName); ok {
 				if index <= 0 {
 					return 0, ruleName, fmt.Errorf("fusioncompute: anti-affinity rule %q has invalid ruleIndex %d", ruleName, index)
+				}
+				if n := countRulesNamed(groups, ruleName); n > 1 {
+					log.Warnf("FusionCompute: found %d anti-affinity rules named %q; using the lowest index %d", n, ruleName, index)
 				}
 				log.Infof("FusionCompute: anti-affinity rule %q has index %d", ruleName, index)
 				return index, ruleName, nil
