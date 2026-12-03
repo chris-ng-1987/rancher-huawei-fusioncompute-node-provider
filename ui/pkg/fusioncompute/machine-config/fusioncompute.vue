@@ -29,6 +29,7 @@ import CreateEditView from '@shell/mixins/create-edit-view';
 import { exceptionToErrorsArray, stringify } from '@shell/utils/error';
 import { MANAGEMENT, NORMAN, SECRET } from '@shell/config/types';
 import { NODE_DRIVER_FIELD_HINTS } from '@shell/config/labels-annotations';
+import { normalizeName } from '@shell/utils/kube';
 import { isEmpty } from '@shell/utils/object';
 import cloneDeep from 'lodash/cloneDeep';
 import FusionCompute from '../fusioncompute.js';
@@ -46,6 +47,7 @@ const OVERRIDDEN_FIELDS = [
   'datastoreUrn',
   'location',
   'portGroupUrn',
+  'enableAffinity',
   'setVmPassword',
   'generatePassword',
   'sshPassword',
@@ -57,8 +59,9 @@ const OVERRIDDEN_FIELDS = [
 // Fields intentionally omitted from the form. SSH is always on port 22
 // (there is no --fusioncompute-ssh-port flag), and the driver manages its own
 // key path (Rancher must not override it), so hide both even if the cached
-// schema still advertises them.
-const HIDDEN_FIELDS = ['sshPort', 'sshKeyPath'];
+// schema still advertises them. nodePoolName is filled from the machine-pool
+// name for the anti-affinity rule and is never edited directly.
+const HIDDEN_FIELDS = ['sshPort', 'sshKeyPath', 'nodePoolName'];
 
 // Rancher's auto-generated rke-machine-config CRD types numeric driver
 // flags as strings, so these fields must be persisted as strings even
@@ -178,6 +181,14 @@ export default {
       type:    Boolean,
       default: false,
     },
+    poolId: {
+      type:    String,
+      default: '',
+    },
+    machinePools: {
+      type:    Array,
+      default: () => [],
+    },
   },
 
   async fetch() {
@@ -185,6 +196,7 @@ export default {
     if (this.value && !this.value.vmDescription) {
       this.value.vmDescription = DEFAULT_VM_DESCRIPTION;
     }
+    this.syncNodePoolName();
     this.authMode = this.value?.sshPrivateKey ? 'key' : 'password';
     await this.loadSchemaFields();
     await this.loadCloudOptions();
@@ -265,6 +277,14 @@ export default {
       },
       set(v) {
         this.value.portGroupUrn = v;
+      },
+    },
+    enableAffinity: {
+      get() {
+        return !!this.value?.enableAffinity;
+      },
+      set(v) {
+        this.value.enableAffinity = !!v;
       },
     },
 
@@ -360,10 +380,32 @@ export default {
         this.authMode = 'key';
       }
     },
+    // The driver builds the anti-affinity rule name from the machine-pool
+    // name, so keep the hidden nodePoolName field in sync with the pool.
+    machinePools: {
+      deep:    true,
+      handler() {
+        this.syncNodePoolName();
+      },
+    },
+    poolId() {
+      this.syncNodePoolName();
+    },
   },
 
   methods: {
     stringify,
+
+    syncNodePoolName() {
+      const pool = (this.machinePools || []).find((p) => p?.id === this.poolId);
+      // Rancher normalizes machine-pool names when the cluster is saved, so
+      // store the same value the driver will see in the saved pool.
+      const name = normalizeName(pool?.pool?.name);
+
+      if (name && this.value && this.value.nodePoolName !== name) {
+        this.value.nodePoolName = name;
+      }
+    },
 
     // Same resolution as @shell/machine-config/generic.vue.
     async loadSchemaFields() {
@@ -674,6 +716,25 @@ export default {
           :disabled="selectsDisabled"
           :searchable="true"
         />
+      </div>
+    </div>
+    <div class="row mt-10">
+      <div class="col span-12">
+        <Checkbox
+          v-model:value="enableAffinity"
+          :mode="mode"
+          :label="'Keep the VMs in this pool mutually exclusive (anti-affinity)'"
+          :disabled="disabled || busy || !location"
+        />
+      </div>
+    </div>
+    <div class="row mt-5">
+      <div class="col span-12">
+        <span class="text-muted">
+          Creates one FusionCompute DRS anti-affinity rule per machine pool, named
+          &lt;cluster-id&gt;-&lt;cluster-name&gt;-&lt;pool-name&gt;, and joins every cloned VM to it.
+          An existing rule with the same name is reused. Requires a cluster and a pool name.
+        </span>
       </div>
     </div>
 

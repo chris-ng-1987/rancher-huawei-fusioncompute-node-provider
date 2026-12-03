@@ -143,15 +143,18 @@ configured SSH user.
 
 1. Authenticates against `/service/session` with `X-Auth-User` / `X-Auth-Key`.
 2. Uses the required FusionCompute site URI (`/service/sites/<id>`); there is no auto-discovery.
-3. POSTs a `clone` request to `{site}/vms/{template}/action/clone` with CPU, memory,
+3. When anti-affinity is enabled, lists the cluster's DRS rules and creates the
+   per-pool `ruleType=2` rule only if it does not exist, then includes its
+   `ruleIndex` in the clone request.
+4. POSTs a `clone` request to `{site}/vms/{template}/action/clone` with CPU, memory,
    disk, NIC, and hostname.
-4. Polls the returned async task until `progress == 100` and `status == "success"`.
-5. Captures the new VM's URN, then returns the guest IP that FusionCompute reports for
+5. Polls the returned async task until `progress == 100` and `status == "success"`.
+6. Captures the new VM's URN, then returns the guest IP that FusionCompute reports for
    the NIC (read from the VM spec at `vmConfig.nics[0].ip`) so docker-machine can SSH in.
-6. Waits for sshd. In key-only mode it verifies an authenticated key handshake; in
+7. Waits for sshd. In key-only mode it verifies an authenticated key handshake; in
    password mode it logs in once with the bootstrap password and installs the generated
    public key.
-7. Runs `--fusioncompute-custom-script`, when configured, over SSH before handing the host
+8. Runs `--fusioncompute-custom-script`, when configured, over SSH before handing the host
    to Rancher. Rancher then runs the normal RKE2/K3s node init script.
 
 ```mermaid
@@ -374,7 +377,8 @@ this; it is intentionally out of scope for this repository.)
 The UI extension renders the machine pool in sections:
 
 - **Machine** — vCPU, memory, and system-disk size (unit-aware numeric inputs).
-- **Placement** — Template, Datastore, and Cluster (live selects).
+- **Placement** — Template and Datastore (live selects), Cluster (live select), and a
+  **Keep the VMs in this pool mutually exclusive (anti-affinity)** toggle.
 - **Network** — Port Group (the guest obtains its address via DHCP).
 - **Access** — choose **Authentication**:
   1. **SSH private key** → paste an unencrypted private key. The driver writes it to the
@@ -399,6 +403,28 @@ driver logs in as root for the key install and later logins. SSH port and key pa
 hidden (SSH is always 22 and a path-based key is for standalone docker-machine); the
 **SSH private key** authentication mode is the Rancher-native key-only option.
 
+### Anti-affinity
+
+Enable **Keep the VMs in this pool mutually exclusive (anti-affinity)** to stop a machine
+pool's VMs from sharing a FusionCompute host. The driver:
+
+1. resolves the cluster from **Cluster (Location)** and reads its name;
+2. builds the rule name `<clusterid>-<clustername>-<node-pool-name>` (the UI supplies the
+   machine-pool name automatically);
+3. pages through `GET {cluster}/rulegroups?...&ruleType=2` and reuses the rule when that
+   exact name already exists;
+4. otherwise creates it with `PUT {cluster}` and the `drsSetting.drsRules` body
+   (`operationType=2`, `ruleType=2`, empty `vms`);
+5. re-reads the rule list to obtain the new `ruleIndex` and sends it as
+   `vmConfig.properties.ruleIndex` in every clone.
+
+All VMs in one pool therefore join the same rule, while each pool gets its own rule.
+The driver never deletes the rule; it remains on the cluster after the pool is removed.
+The setting applies to VMs cloned after it is saved; machines already provisioned for the
+pool are not retroactively moved into the rule. For a config created outside the UI, set
+`nodePoolName` (or `--fusioncompute-node-pool-name`) to the pool name; `location` is
+required when affinity is enabled.
+
 `deploy/fusioncomputeconfig.yaml` is a ready-to-edit example `FusioncomputeConfig`.
 
 ---
@@ -421,6 +447,8 @@ docker-machine create -d fusioncompute \
   --fusioncompute-port-group-urn="urn:sites:1:dvswitchs:1:portgroups:1" \
   --fusioncompute-datastore-urn="urn:sites:1:datastores:1" \
   --fusioncompute-location="urn:sites:1:clusters:1" \
+  --fusioncompute-enable-affinity \
+  --fusioncompute-node-pool-name="pool1" \
   --fusioncompute-generate-password=true \
   --fusioncompute-ssh-user=root \
   my-node-01
@@ -546,7 +574,9 @@ Every flag also accepts an environment variable (see the table below).
 | `--fusioncompute-disk-gb`             | `FUSIONCOMPUTE_DISK_GB`       | no       | Boot disk in GB (default `250`)              |
 | `--fusioncompute-port-group-urn`      | `FUSIONCOMPUTE_PORT_GROUP_URN`| yes      | NIC port-group URN                           |
 | `--fusioncompute-datastore-urn`       | `FUSIONCOMPUTE_DATASTORE_URN` | yes      | Destination datastore URN                    |
-| `--fusioncompute-location`            | `FUSIONCOMPUTE_LOCATION`      | no       | FusionCompute location (cluster) URN         |
+| `--fusioncompute-location`            | `FUSIONCOMPUTE_LOCATION`      | no       | FusionCompute location (cluster) URN; required when affinity is enabled |
+| `--fusioncompute-enable-affinity`     | `FUSIONCOMPUTE_ENABLE_AFFINITY`| no      | Keep a node pool's VMs mutually exclusive via one DRS anti-affinity rule (default `false`) |
+| `--fusioncompute-node-pool-name`      | `FUSIONCOMPUTE_NODE_POOL_NAME`| no       | Pool segment of the anti-affinity rule name; required when affinity is enabled (the Rancher UI sets it automatically) |
 | `--fusioncompute-vm-description`      | `FUSIONCOMPUTE_VM_DESCRIPTION`| no       | Description shown on the cloned VM (default `Provisioned by docker-machine-driver-fusioncompute`) |
 | `--fusioncompute-ssh-user`            | `FUSIONCOMPUTE_SSH_USER`      | no       | OS user docker-machine SSHes in as (default `root`) |
 | `--fusioncompute-ssh-private-key`     | `FUSIONCOMPUTE_SSH_PRIVATE_KEY`| no      | Unencrypted private key contents for key-only initial access; template must already trust the matching public key. Mutually exclusive with the password/reset and key-path options |
@@ -571,6 +601,9 @@ Every flag also accepts an environment variable (see the table below).
 ## Limitations
 
 - Single NIC, single boot disk. Extend `buildCloneSpec` if you need more.
+- Anti-affinity requires FusionCompute DRS rule groups (`ruleType=2`) and a named machine
+  pool. The driver reuses/creates the pool's rule but does not delete it when the pool is
+  removed.
 - TLS verification is skipped by the Go driver. Rancher's server-side proxy does **not**
   skip verification — see [live dropdowns](#3-live-dropdowns).
 - The driver assumes FusionCompute API version `v8.1`. Adjust `fcAPIVersion` in
