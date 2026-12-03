@@ -59,9 +59,10 @@ const OVERRIDDEN_FIELDS = [
 // Fields intentionally omitted from the form. SSH is always on port 22
 // (there is no --fusioncompute-ssh-port flag), and the driver manages its own
 // key path (Rancher must not override it), so hide both even if the cached
-// schema still advertises them. nodePoolName is filled from the machine-pool
-// name for the anti-affinity rule and is never edited directly.
-const HIDDEN_FIELDS = ['sshPort', 'sshKeyPath', 'nodePoolName'];
+// schema still advertises them. The affinity identity fields are filled from
+// the Rancher cluster and machine pool automatically and are never edited
+// directly.
+const HIDDEN_FIELDS = ['sshPort', 'sshKeyPath', 'nodePoolName', 'rancherClusterId', 'rancherClusterName'];
 
 // Rancher's auto-generated rke-machine-config CRD types numeric driver
 // flags as strings, so these fields must be persisted as strings even
@@ -197,6 +198,7 @@ export default {
       this.value.vmDescription = DEFAULT_VM_DESCRIPTION;
     }
     this.syncNodePoolName();
+    this.syncRancherClusterIdentity();
     this.authMode = this.value?.sshPrivateKey ? 'key' : 'password';
     await this.loadSchemaFields();
     await this.loadCloudOptions();
@@ -391,6 +393,12 @@ export default {
     poolId() {
       this.syncNodePoolName();
     },
+    'cluster.metadata.name'() {
+      this.syncRancherClusterIdentity();
+    },
+    'cluster.status.clusterName'() {
+      this.syncRancherClusterIdentity();
+    },
   },
 
   methods: {
@@ -404,6 +412,29 @@ export default {
 
       if (name && this.value && this.value.nodePoolName !== name) {
         this.value.nodePoolName = name;
+      }
+    },
+
+    syncRancherClusterIdentity() {
+      if (!this.value || !this.cluster) {
+        return;
+      }
+
+      const name = normalizeName(this.cluster.metadata?.name);
+      const generatedId = normalizeName(this.cluster.status?.clusterName);
+
+      // Only fill missing values. A cluster created after this form is saved
+      // may not have status.clusterName yet; falling back to the name keeps
+      // the rule stable instead of changing it on a later edit.
+      if (!this.value.rancherClusterName && name) {
+        this.value.rancherClusterName = name;
+      }
+      if (!this.value.rancherClusterId) {
+        const id = generatedId || name;
+
+        if (id) {
+          this.value.rancherClusterId = id;
+        }
       }
     },
 
@@ -731,9 +762,10 @@ export default {
     <div class="row mt-5">
       <div class="col span-12">
         <span class="text-muted">
-          Creates one FusionCompute DRS anti-affinity rule per machine pool, named
-          &lt;cluster-id&gt;-&lt;cluster-name&gt;-&lt;pool-name&gt;, and joins every cloned VM to it.
-          An existing rule with the same name is reused. Requires a cluster and a pool name.
+          Creates one FusionCompute DRS anti-affinity rule per machine pool, named with the
+          Rancher cluster and pool (for example rancher-&lt;cluster&gt;-&lt;pool&gt;), and joins every
+          cloned VM to it. An existing rule with the same name is reused. Requires a cluster
+          and a pool name.
         </span>
       </div>
     </div>

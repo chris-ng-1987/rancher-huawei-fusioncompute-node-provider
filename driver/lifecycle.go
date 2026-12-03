@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/rancher/machine/libmachine/drivers"
 	"github.com/rancher/machine/libmachine/log"
@@ -436,10 +437,62 @@ func (d *Driver) waitForSSH(timeout, interval time.Duration) error {
 // variable so unit tests can remove the wait.
 var affinityRuleSettleDelay = 2 * time.Second
 
+// sanitizeRuleSegment keeps a cluster/pool identifier safe for a DRS rule
+// name. Rancher names are already DNS-safe, but standalone users may pass a
+// Rancher resource ID such as "fleet-default/my-cluster".
+func sanitizeRuleSegment(segment string) string {
+	segment = strings.TrimSpace(segment)
+	segment = strings.Map(func(r rune) rune {
+		if r == '/' || r == '\\' || r == ':' || unicode.IsSpace(r) {
+			return '-'
+		}
+		return r
+	}, segment)
+	for strings.Contains(segment, "--") {
+		segment = strings.ReplaceAll(segment, "--", "-")
+	}
+	return strings.Trim(segment, "-")
+}
+
 // affinityRuleName builds the stable, per-pool rule name requested by
-// operators: <clusterid>-<clustername>-<node-pool-name>.
+// operators: rancher-<rancher-cluster-id>-<rancher-cluster-name>-<pool>.
+// When the Rancher cluster id is not known yet (new clusters), the name is
+// used for both segments and the duplicate segment is omitted:
+// rancher-<rancher-cluster-name>-<pool>.
 func affinityRuleName(clusterID, clusterName, poolName string) string {
-	return clusterID + "-" + clusterName + "-" + poolName
+	clusterID = sanitizeRuleSegment(clusterID)
+	clusterName = sanitizeRuleSegment(clusterName)
+	poolName = sanitizeRuleSegment(poolName)
+	if clusterName == "" {
+		clusterName = clusterID
+	}
+	if clusterID == "" {
+		clusterID = clusterName
+	}
+
+	parts := []string{"rancher"}
+	if clusterID != "" {
+		parts = append(parts, clusterID)
+	}
+	if clusterName != "" && clusterName != clusterID {
+		parts = append(parts, clusterName)
+	}
+	parts = append(parts, poolName)
+	return strings.Join(parts, "-")
+}
+
+// legacyAffinityRuleName preserves the v0.3.0-beta.1 rule name
+// (<fc-cluster-id>-<fc-cluster-name>-<pool>) for machine configs that do not
+// have the Rancher cluster identity fields yet, so existing pools can keep
+// scaling under the rule they already use.
+func legacyAffinityRuleName(clusterID, clusterName, poolName string) string {
+	clusterID = sanitizeRuleSegment(clusterID)
+	clusterName = sanitizeRuleSegment(clusterName)
+	poolName = sanitizeRuleSegment(poolName)
+	if clusterName == "" {
+		clusterName = clusterID
+	}
+	return strings.Join([]string{clusterID, clusterName, poolName}, "-")
 }
 
 // countRulesNamed reports how many rule groups share the exact name. More
@@ -471,16 +524,27 @@ func (d *Driver) ensureAffinityRule(c *fcClient) (int, string, error) {
 	}
 
 	clusterURI := strings.TrimRight(d.DCSSiteURI, "/") + "/clusters/" + clusterID
-	cluster, err := c.GetCluster(clusterURI)
-	if err != nil {
-		return 0, "", fmt.Errorf("fusioncompute: resolve cluster %s for affinity policy: %w", clusterURI, err)
+	rancherClusterID := strings.TrimSpace(d.RancherClusterID)
+	rancherClusterName := strings.TrimSpace(d.RancherClusterName)
+
+	var ruleName string
+	if rancherClusterID == "" && rancherClusterName == "" {
+		// v0.3.0-beta.1 machine configs predate the Rancher identity fields.
+		// Keep their old FusionCompute-based rule name so new VMs join the
+		// existing rule instead of splitting the pool across two rules.
+		cluster, err := c.GetCluster(clusterURI)
+		if err != nil {
+			return 0, "", fmt.Errorf("fusioncompute: resolve cluster %s for legacy affinity rule: %w", clusterURI, err)
+		}
+		fcClusterName := strings.TrimSpace(cluster.Name)
+		if fcClusterName == "" {
+			fcClusterName = clusterID
+		}
+		ruleName = legacyAffinityRuleName(clusterID, fcClusterName, poolName)
+		log.Warnf("FusionCompute: machine config has no Rancher cluster identity; using legacy anti-affinity rule %q. Edit and save the pool to adopt the rancher-<cluster>-<pool> naming.", ruleName)
+	} else {
+		ruleName = affinityRuleName(rancherClusterID, rancherClusterName, poolName)
 	}
-	clusterName := strings.TrimSpace(cluster.Name)
-	if clusterName == "" {
-		clusterName = clusterID
-		log.Warnf("FusionCompute: cluster %s returned no name; using its id in the affinity rule name", clusterURI)
-	}
-	ruleName := affinityRuleName(clusterID, clusterName, poolName)
 
 	groups, err := c.ListRuleGroups(clusterURI, drsRuleTypeAntiAffinity)
 	if err != nil {

@@ -39,11 +39,17 @@ portGroupUrn: urn:sites:1:dvswitchs:1:portgroups:1
 
 # Optional anti-affinity: keep this machine pool's VMs mutually exclusive.
 # When enabled, the driver creates/reuses one DRS rule per pool named
-# <clusterid>-<clustername>-<node-pool-name> and joins every clone to it.
-# The Rancher UI sets nodePoolName automatically; for Terraform/API-created
-# configs set it to the machine pool name. location is required.
+# rancher-<cluster-id>-<cluster-name>-<node-pool-name> using the Rancher/
+# K3s/RKE2 cluster identity (not the FusionCompute cluster) and joins every
+# clone to it. The Rancher UI fills nodePoolName and the Rancher cluster
+# identity automatically; for Terraform/API-created configs set them here.
+# Configs without the Rancher identity keep the legacy
+# <fc-cluster-id>-<fc-cluster-name>-<node-pool-name> rule name so existing
+# pools can still scale. location is required.
 enableAffinity: false
 nodePoolName: ""
+rancherClusterId: ""
+rancherClusterName: ""
 
 # --- Networking: the guest NIC always uses DHCP, so each node in a pool
 # gets its own address.
