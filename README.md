@@ -432,7 +432,10 @@ pool are not retroactively moved into the rule. For a config created outside the
 configs created by `v0.3.0-beta.1` have no Rancher identity fields yet; the driver keeps
 their legacy `<fc-cluster-id>-<fc-cluster-name>-<node-pool-name>` rule name so existing
 pools can still scale. Edit and save the pool to adopt the new `rancher-...` name; VMs
-already in the legacy rule are not moved automatically.
+already in the legacy rule are not moved automatically. Machine configs created by
+`v0.3.0-beta.2` can contain a truncated Rancher cluster name (the first character typed
+before the cluster name finished changing). Opening and saving the cluster repairs that
+prefix value; VMs already using the truncated rule are not moved automatically.
 
 `deploy/fusioncomputeconfig.yaml` is a ready-to-edit example `FusioncomputeConfig`.
 
