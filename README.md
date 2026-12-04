@@ -172,7 +172,7 @@ sequenceDiagram
     Driver->>VRM: POST /service/session
     VRM-->>Driver: X-Auth-Token + site
     opt anti-affinity enabled
-        Note right of Driver: rule name rancher-{cluster-id}-{cluster-name}-{pool}<br/>(legacy FC-based name for pre-beta configs)
+        Note right of Driver: rule name rancher-{cluster-id}-{cluster-name}-{pool}
         Driver->>VRM: GET /clusters/{id}/rulegroups?ruleType=2 (all pages)
         VRM-->>Driver: existing anti-affinity rules (reuse lowest match)
         opt matching rule not found
