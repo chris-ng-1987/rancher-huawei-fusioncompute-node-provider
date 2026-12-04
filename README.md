@@ -171,7 +171,18 @@ sequenceDiagram
     Rancher->>Driver: create host (machine config + credential)
     Driver->>VRM: POST /service/session
     VRM-->>Driver: X-Auth-Token + site
-    Driver->>VRM: POST action/clone
+    opt anti-affinity enabled
+        Note right of Driver: rule name rancher-{cluster-id}-{cluster-name}-{pool}
+        Driver->>VRM: GET /clusters/{id}/rulegroups?ruleType=2 (all pages)
+        VRM-->>Driver: existing anti-affinity rules (reuse lowest match)
+        opt matching rule not found
+            Driver->>VRM: PUT /clusters/{id} (add ruleType=2 rule)
+            VRM-->>Driver: async task
+            Driver->>VRM: poll task and re-read rulegroups
+            VRM-->>Driver: new ruleIndex
+        end
+    end
+    Driver->>VRM: POST action/clone (vmConfig.properties.ruleIndex when affinity is on)
     VRM-->>Driver: VM URN + task URI
     Driver->>VRM: poll task to progress 100
 
