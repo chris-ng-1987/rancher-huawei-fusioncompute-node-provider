@@ -18,18 +18,21 @@ shipped as a monorepo with two artifacts that are built and released together:
 
 ---
 
-## TL;DR — install v0.3.0
+## TL;DR — install v0.3.1
 
-The stable release ([v0.3.0](https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/tag/v0.3.0))
-adds optional per-pool FusionCompute DRS anti-affinity: a UI toggle, rule lookup/reuse,
-and `vmConfig.properties.ruleIndex` on clone so a pool's VMs stay mutually exclusive.
+The patch release ([v0.3.1](https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/tag/v0.3.1))
+refreshes the UI extension's build dependencies to clear all Dependabot critical and high
+advisories; there are no driver, API, or UI behavior changes. It includes the v0.3.0
+anti-affinity feature set: a UI toggle, rule lookup/reuse, and
+`vmConfig.properties.ruleIndex` on clone so a pool's VMs stay mutually exclusive.
 Rules use the Rancher/K3s/RKE2 cluster identity
 (`rancher-<cluster-id>-<cluster-name>-<node-pool-name>`); pools created by
 `v0.3.0-beta.1` keep their legacy rule name, and the beta.2 truncated-identity bug is
 repaired when an existing cluster is opened and saved. It includes everything from the
-stable [v0.2.0](https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/tag/v0.2.0)
-release, which remains available. It publishes the linux/amd64 driver binary and the UI
-bundle. The manifests in `deploy/` already point at those artifacts — no build is needed.
+stable [v0.3.0](https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/tag/v0.3.0)
+and [v0.2.0](https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/tag/v0.2.0)
+releases. It publishes the linux/amd64 driver binary and the UI bundle. The manifests in
+`deploy/` already point at those artifacts — no build is needed.
 Prerequisites: Rancher 2.15+, a template that meets the
 [VM template requirements](#vm-template-requirements), a DNS name for the VRM whose
 certificate Rancher trusts, and `kubectl` access to the cluster that hosts Rancher.
@@ -50,7 +53,7 @@ kubectl -n cattle-ui-plugin-system get uiplugin fusioncompute -w
 Then create a **FusionCompute** cloud credential (**Cluster Management → Cloud
 Credentials**) and add a node pool with the custom machine-pool form. On arm64, change
 `spec.url` in `nodedriver.yaml` to the `linux_arm64` asset and replace `spec.checksum`
-with its sha256 from [`checksums.txt`](https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/download/v0.3.0/checksums.txt).
+with its sha256 from [`checksums.txt`](https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/download/v0.3.1/checksums.txt).
 See [Deploy on Rancher](#deploy-on-rancher) for the full details.
 
 ---
@@ -292,7 +295,7 @@ Apply the manifests in `deploy/` against the cluster that hosts Rancher
 - `proxyendpoint.yaml` — the allow-list for the live dropdowns (see
   [Live dropdowns](#3-live-dropdowns)).
 
-The checked-in manifests already point at the v0.3.0 release artifacts. If you
+The checked-in manifests already point at the v0.3.1 release artifacts. If you
 build and publish your own, update:
 
 - `nodedriver.yaml` → `spec.url` (the binary; use the matching OS/arch release asset).
