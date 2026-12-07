@@ -34,12 +34,12 @@ spec:
   # EDIT THIS: point at the driver binary. Tagged releases publish one asset
   # per OS/arch; pick the one matching the host that runs Rancher (normally
   # linux/amd64), e.g.
-  #   https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/download/v0.3.0/docker-machine-driver-fusioncompute_linux_amd64
-  url: https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/download/v0.3.0/docker-machine-driver-fusioncompute_linux_amd64
+  #   https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/download/v0.3.1/docker-machine-driver-fusioncompute_linux_amd64
+  url: https://github.com/chris-ng-1987/rancher-huawei-fusioncompute-node-provider/releases/download/v0.3.1/docker-machine-driver-fusioncompute_linux_amd64
   # sha256 of the binary above, taken from the release's `checksums.txt`.
-  # The value below matches the v0.3.0 linux/amd64 asset; update it if
+  # The value below matches the v0.3.1 linux/amd64 asset; update it if
   # you change `url`.
-  checksum: 6d4d53159d72cae953b4b560f8bb4c7b892c105d9f495cd371215b50016ae29b
+  checksum: 9350ff3a276bb60ceb3f68ede7829d8b337f4ca1239093681f9c179fb54ac553
   #
   # whitelistDomains — optional host allow-list consulted by older Rancher
   # releases. Rancher 2.15+ uses `ProxyEndpoint` CRs for the live dropdowns
