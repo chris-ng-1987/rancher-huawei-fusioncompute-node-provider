@@ -1,5 +1,6 @@
 # --- Driver build output ---
 /driver/docker-machine-driver-fusioncompute
+/driver/driver
 *.exe
 *.dll
 *.so
