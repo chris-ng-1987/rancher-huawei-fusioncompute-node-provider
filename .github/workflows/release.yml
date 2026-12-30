@@ -32,7 +32,6 @@ jobs:
           - { goos: linux,   goarch: arm64 }
           - { goos: darwin,  goarch: amd64 }
           - { goos: darwin,  goarch: arm64 }
-          - { goos: windows, goarch: amd64 }
     defaults:
       run:
         working-directory: driver
@@ -51,9 +50,7 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           set -euo pipefail
-          ext=""
-          [ "${GOOS}" = "windows" ] && ext=".exe"
-          out="docker-machine-driver-fusioncompute_${GOOS}_${GOARCH}${ext}"
+          out="docker-machine-driver-fusioncompute_${GOOS}_${GOARCH}"
           mkdir -p dist
           go build -trimpath -ldflags "-s -w" -o "dist/${out}" .
           ls -la dist
