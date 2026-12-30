@@ -261,7 +261,7 @@ Tagging a commit with `vX.Y.Z` (stable) or `vX.Y.Z-beta.N` (pre-release) trigger
 `.github/workflows/release.yml`, which:
 
 - builds `docker-machine-driver-fusioncompute` for linux/amd64, linux/arm64,
-  darwin/amd64, darwin/arm64 and windows/amd64;
+  darwin/amd64 and darwin/arm64;
 - builds the UI extension bundle;
 - publishes a GitHub release with the binaries, the UI bundle tarball and
   `checksums.txt`; hyphenated tags are marked as **pre-releases**;
